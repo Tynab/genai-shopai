@@ -289,3 +289,12 @@ on conflict (order_id, product_id) do update set
   quantity = excluded.quantity,
   price = excluded.price;
 
+
+-- Mã đơn tiếp theo luôn lớn hơn các đơn mẫu.
+select setval(
+  'public.order_number_seq',
+  greatest(
+    (select coalesce(max((substring(id from '^OD([0-9]+)$'))::bigint), 1000) from public.orders),
+    (select case when is_called then last_value else last_value - 1 end from public.order_number_seq)
+  )
+);

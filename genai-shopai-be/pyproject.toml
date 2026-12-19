@@ -1,0 +1,20 @@
+[project]
+name = "genai-shopai-be"
+version = "2.1.0"
+description = "FastAPI backend cho GenAI ShopAI: tài khoản, sản phẩm, đơn hàng và bot chăm sóc khách hàng dùng LangChain."
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]  # ruff format lo độ dài dòng; chuỗi tiếng Việt dài để nguyên
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Header"]

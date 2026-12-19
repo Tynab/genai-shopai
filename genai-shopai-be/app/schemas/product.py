@@ -1,4 +1,13 @@
+from enum import StrEnum
+
 from pydantic import BaseModel
+
+
+class ProductSort(StrEnum):
+    POPULAR = "popular"
+    PRICE_ASC = "price_asc"
+    PRICE_DESC = "price_desc"
+    RATING = "rating"
 
 
 class Product(BaseModel):
@@ -20,4 +29,3 @@ class Product(BaseModel):
 class ProductListResponse(BaseModel):
     products: list[Product]
     categories: list[str]
-

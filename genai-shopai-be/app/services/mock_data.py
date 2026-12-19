@@ -1,4 +1,8 @@
-from datetime import datetime, timezone
+"""Dữ liệu mẫu dùng khi chưa cấu hình PostgreSQL (khớp với supabase/seed.sql)."""
+
+import copy
+import threading
+from datetime import UTC, datetime
 
 PRODUCTS = [
     {
@@ -288,56 +292,66 @@ ORDERS = [
         "customer_name": "Nguyen An",
         "phone": "0901001001",
         "address": "12 Nguyen Trai, Quan 1, TP.HCM",
+        "user_id": None,
         "status": "Đang giao",
         "total_amount": 788000,
         "items": [
             {"product_id": "p001", "product_name": "Tai nghe Bluetooth AirBeat S3", "quantity": 1, "price": 459000},
             {"product_id": "p005", "product_name": "Pin dự phòng VoltGo 10000mAh", "quantity": 1, "price": 329000},
         ],
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
     },
     {
         "id": "OD1002",
         "customer_name": "Tran Binh",
         "phone": "0902002002",
         "address": "88 Cau Giay, Ha Noi",
+        "user_id": None,
         "status": "Chờ xác nhận",
         "total_amount": 790000,
         "items": [
             {"product_id": "p002", "product_name": "Bàn phím cơ KPro Mini", "quantity": 1, "price": 790000},
         ],
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
     },
     {
         "id": "OD1003",
         "customer_name": "Le Chi",
         "phone": "0903003003",
         "address": "25 Le Loi, Da Nang",
+        "user_id": None,
         "status": "Đã giao",
         "total_amount": 387000,
         "items": [
             {"product_id": "p008", "product_name": "Áo thun CottonFlex basic", "quantity": 2, "price": 159000},
             {"product_id": "p015", "product_name": "Bút gel SmoothNote set 6 cây", "quantity": 1, "price": 69000},
         ],
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
     },
 ]
 
 
-def get_product(product_id_or_slug: str):
+# Đơn mẫu không thuộc tài khoản nào (user_id None): ai đăng nhập cũng tra được trạng thái để thử bot,
+# nhưng không xem được tên, số điện thoại, địa chỉ.
+
+# Bản gốc để reset (test) và khóa cho các thao tác ghi khi chạy nhiều request song song.
+_INITIAL_PRODUCTS = copy.deepcopy(PRODUCTS)
+_INITIAL_ORDERS = copy.deepcopy(ORDERS)
+LOCK = threading.RLock()
+
+
+def reset() -> None:
+    with LOCK:
+        PRODUCTS[:] = copy.deepcopy(_INITIAL_PRODUCTS)
+        ORDERS[:] = copy.deepcopy(_INITIAL_ORDERS)
+
+
+def get_product(product_id_or_slug: str) -> dict | None:
     return next(
-        (
-            product
-            for product in PRODUCTS
-            if product["id"] == product_id_or_slug or product["slug"] == product_id_or_slug
-        ),
+        (product for product in PRODUCTS if product_id_or_slug in (product["id"], product["slug"])),
         None,
     )
 
 
-def get_categories():
-    return sorted({product["category"] for product in PRODUCTS})
-
-
-def get_order(order_id: str):
-    return next((order for order in ORDERS if order["id"].lower() == order_id.lower()), None)
+def get_order(order_id: str) -> dict | None:
+    return next((order for order in ORDERS if order["id"].lower() == order_id.strip().lower()), None)

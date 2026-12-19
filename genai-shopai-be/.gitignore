@@ -4,9 +4,7 @@
 .venv/
 myenv/
 __pycache__/
-**/__pycache__/
 *.py[cod]
-*.pyo
 
 # Environment
 .env
@@ -17,4 +15,3 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-

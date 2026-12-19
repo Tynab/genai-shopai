@@ -1,3 +1,7 @@
+-- Nâng cấp database tạo từ bản 1.2 (bảng conversations chưa gắn tài khoản).
+-- Chạy file này một lần, sau đó chạy lại schema.sql để thêm các cột và chỉ mục mới.
+-- Lưu ý: các cuộc trò chuyện cũ không thuộc tài khoản nào sẽ bị xóa.
+
 create extension if not exists pgcrypto;
 
 create table if not exists public.users (

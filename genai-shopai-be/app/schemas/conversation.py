@@ -1,4 +1,6 @@
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import BaseModel, StringConstraints
 
 from app.schemas.chat import ChatMessage, ChatMode
 
@@ -18,7 +20,7 @@ class ConversationDetail(ConversationSummary):
 
 
 class UpdateConversationRequest(BaseModel):
-    title: str | None = Field(default=None, min_length=1, max_length=120)
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] | None = None
     mode: ChatMode | None = None
 
 

@@ -1,6 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
-from app.schemas.conversation import ConversationDetail, ConversationListResponse, ConversationSummary, UpdateConversationRequest
+from app.schemas.conversation import (
+    ConversationDetail,
+    ConversationListResponse,
+    ConversationSummary,
+    UpdateConversationRequest,
+)
 from app.services import account_service, auth_service
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
@@ -16,13 +21,17 @@ def get_conversation(conversation_id: str, user: dict = Depends(auth_service.req
     conversation = account_service.get_conversation(user["id"], conversation_id)
     if not conversation:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy cuộc trò chuyện.")
-    messages = account_service.list_messages(conversation_id)
+    messages = account_service.list_messages(conversation["id"])
     return ConversationDetail(**conversation, messages=messages)
 
 
 @router.patch("/{conversation_id}", response_model=ConversationSummary)
-def update_conversation(conversation_id: str, payload: UpdateConversationRequest, user: dict = Depends(auth_service.require_user)):
-    conversation = account_service.update_conversation(user["id"], conversation_id, title=payload.title, mode=payload.mode)
+def update_conversation(
+    conversation_id: str, payload: UpdateConversationRequest, user: dict = Depends(auth_service.require_user)
+):
+    conversation = account_service.update_conversation(
+        user["id"], conversation_id, title=payload.title, mode=payload.mode
+    )
     if not conversation:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy cuộc trò chuyện.")
     return ConversationSummary(**conversation)

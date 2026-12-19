@@ -1,42 +1,68 @@
+"""Tài khoản và lịch sử chat theo tài khoản: PostgreSQL nếu đã cấu hình, ngược lại lưu trong bộ nhớ tiến trình."""
+
+from __future__ import annotations
+
+import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
+import psycopg
+
+from app.config import get_settings
+from app.db import connect, postgres_enabled
 from app.schemas.chat import ChatMessage, ChatMode
-from app.services.data_service import _connect, postgres_enabled
+
+DEFAULT_TITLE = "Cuộc trò chuyện mới"
 
 
+class EmailTakenError(Exception):
+    pass
+
+
+_lock = threading.RLock()
 mock_users_by_id: dict[str, dict] = {}
 mock_users_by_email: dict[str, dict] = {}
 mock_conversations: dict[str, dict] = {}
 mock_messages: dict[str, list[dict]] = {}
 
 
+def reset_memory_store() -> None:
+    with _lock:
+        mock_users_by_id.clear()
+        mock_users_by_email.clear()
+        mock_conversations.clear()
+        mock_messages.clear()
+
+
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
-def _normalize_email(email: str) -> str:
+def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
 def _iso(value) -> str:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    return str(value)
+    return value.isoformat() if isinstance(value, datetime) else str(value)
+
+
+def _valid_uuid(value: str) -> bool:
+    # Mã không phải UUID thì coi như không tồn tại (PostgreSQL sẽ báo lỗi kiểu dữ liệu nếu truyền vào).
+    try:
+        uuid.UUID(value)
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return True
 
 
 def _public_user(row: dict) -> dict:
-    return {
-        "id": str(row["id"]),
-        "email": row["email"],
-        "display_name": row["display_name"],
-    }
+    return {"id": str(row["id"]), "email": row["email"], "display_name": row["display_name"]}
 
 
 def _conversation_summary(row: dict) -> dict:
     return {
         "id": str(row["id"]),
-        "title": row.get("title") or "Cuộc trò chuyện mới",
+        "title": row.get("title") or DEFAULT_TITLE,
         "mode": row["mode"],
         "created_at": _iso(row["created_at"]),
         "updated_at": _iso(row.get("updated_at") or row["created_at"]),
@@ -45,293 +71,298 @@ def _conversation_summary(row: dict) -> dict:
     }
 
 
-def get_user_by_email(email: str) -> dict | None:
-    normalized_email = _normalize_email(email)
-    if not postgres_enabled():
-        user = mock_users_by_email.get(normalized_email)
-        return _public_user(user) | {"password_hash": user["password_hash"]} if user else None
+# ---------------------------------------------------------------------------
+# Tài khoản
+# ---------------------------------------------------------------------------
 
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                select id, email, display_name, password_hash
-                from public.users
-                where lower(email) = lower(%s)
-                limit 1
-                """,
-                (normalized_email,),
-            )
-            row = cur.fetchone()
-            return dict(row) if row else None
+
+def get_user_by_email(email: str) -> dict | None:
+    """Tài khoản kèm password_hash (chỉ dùng để đăng nhập)."""
+    normalized = normalize_email(email)
+    if not postgres_enabled():
+        with _lock:
+            user = mock_users_by_email.get(normalized)
+            return _public_user(user) | {"password_hash": user["password_hash"]} if user else None
+
+    with connect() as conn:
+        row = conn.execute(
+            "select id, email, display_name, password_hash from public.users where lower(email) = %s limit 1",
+            (normalized,),
+        ).fetchone()
+    return _public_user(row) | {"password_hash": row["password_hash"]} if row else None
 
 
 def get_user_by_id(user_id: str) -> dict | None:
+    if not _valid_uuid(user_id):
+        return None
     if not postgres_enabled():
-        user = mock_users_by_id.get(user_id)
-        return _public_user(user) if user else None
+        with _lock:
+            user = mock_users_by_id.get(user_id)
+            return _public_user(user) if user else None
 
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                select id, email, display_name
-                from public.users
-                where id = %s
-                limit 1
-                """,
-                (user_id,),
-            )
-            row = cur.fetchone()
-            return _public_user(row) if row else None
+    with connect() as conn:
+        row = conn.execute("select id, email, display_name from public.users where id = %s", (user_id,)).fetchone()
+    return _public_user(row) if row else None
 
 
 def create_user(email: str, display_name: str, password_hash: str) -> dict:
-    normalized_email = _normalize_email(email)
-    if get_user_by_email(normalized_email):
-        raise ValueError("Email này đã được đăng ký.")
-
+    normalized = normalize_email(email)
     if not postgres_enabled():
-        user = {
-            "id": str(uuid.uuid4()),
-            "email": normalized_email,
-            "display_name": display_name.strip(),
-            "password_hash": password_hash,
-            "created_at": _now_iso(),
-        }
-        mock_users_by_id[user["id"]] = user
-        mock_users_by_email[normalized_email] = user
-        return _public_user(user)
+        with _lock:
+            if normalized in mock_users_by_email:
+                raise EmailTakenError("Email này đã được đăng ký.")
+            user = {
+                "id": str(uuid.uuid4()),
+                "email": normalized,
+                "display_name": display_name,
+                "password_hash": password_hash,
+                "created_at": _now_iso(),
+            }
+            mock_users_by_id[user["id"]] = user
+            mock_users_by_email[normalized] = user
+            return _public_user(user)
 
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
+    try:
+        with connect() as conn:
+            row = conn.execute(
                 """
                 insert into public.users (email, display_name, password_hash)
                 values (%s, %s, %s)
                 returning id, email, display_name
                 """,
-                (normalized_email, display_name.strip(), password_hash),
-            )
-            return _public_user(cur.fetchone())
+                (normalized, display_name, password_hash),
+            ).fetchone()
+    except psycopg.errors.UniqueViolation as exc:
+        # Hai lần đăng ký cùng email chạy song song, hoặc email đã có với chữ hoa/thường khác.
+        raise EmailTakenError("Email này đã được đăng ký.") from exc
+    return _public_user(row)
+
+
+# ---------------------------------------------------------------------------
+# Cuộc trò chuyện
+# ---------------------------------------------------------------------------
+
+
+def _mock_summary(conversation: dict) -> dict:
+    messages = mock_messages.get(conversation["id"], [])
+    row = dict(conversation)
+    row["message_count"] = len(messages)
+    row["last_message"] = messages[-1]["content"] if messages else None
+    return _conversation_summary(row)
+
+
+_SUMMARY_SQL = """
+select
+  c.id, c.mode, c.title, c.created_at, c.updated_at,
+  (select count(*) from public.messages m where m.conversation_id = c.id) as message_count,
+  (
+    select m.content from public.messages m
+    where m.conversation_id = c.id
+    order by m.created_at desc, m.seq desc
+    limit 1
+  ) as last_message
+from public.conversations c
+"""
 
 
 def create_conversation(user_id: str, mode: ChatMode, title: str) -> dict:
-    now = _now_iso()
+    limit = get_settings().max_conversations_per_user
     if not postgres_enabled():
-        conversation = {
-            "id": str(uuid.uuid4()),
-            "user_id": user_id,
-            "mode": mode.value,
-            "title": title,
-            "created_at": now,
-            "updated_at": now,
-            "message_count": 0,
-            "last_message": None,
-        }
-        mock_conversations[conversation["id"]] = conversation
-        mock_messages[conversation["id"]] = []
-        return _conversation_summary(conversation)
+        now = _now_iso()
+        with _lock:
+            conversation = {
+                "id": str(uuid.uuid4()),
+                "user_id": user_id,
+                "mode": mode.value,
+                "title": title,
+                "created_at": now,
+                "updated_at": now,
+            }
+            mock_conversations[conversation["id"]] = conversation
+            mock_messages[conversation["id"]] = []
+            _prune_mock_conversations(user_id, limit)
+            return _mock_summary(conversation)
 
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
+    with connect() as conn, conn.transaction():
+        row = conn.execute(
+            """
+            insert into public.conversations (user_id, mode, title)
+            values (%s, %s, %s)
+            returning id, mode, title, created_at, updated_at
+            """,
+            (user_id, mode.value, title),
+        ).fetchone()
+        if limit > 0:
+            # Giữ tối đa `limit` cuộc trò chuyện gần nhất cho mỗi tài khoản.
+            conn.execute(
                 """
-                insert into public.conversations (user_id, mode, title)
-                values (%s, %s, %s)
-                returning id, mode, title, created_at, updated_at
+                delete from public.conversations
+                where user_id = %(user_id)s and id in (
+                  select id from public.conversations
+                  where user_id = %(user_id)s
+                  order by updated_at desc, created_at desc
+                  offset %(limit)s
+                )
                 """,
-                (user_id, mode.value, title),
+                {"user_id": user_id, "limit": limit},
             )
-            row = dict(cur.fetchone())
-            row["message_count"] = 0
-            row["last_message"] = None
-            return _conversation_summary(row)
+    return _conversation_summary(dict(row) | {"message_count": 0, "last_message": None})
+
+
+def _prune_mock_conversations(user_id: str, limit: int) -> None:
+    if limit <= 0:
+        return
+    own = sorted(
+        (c for c in mock_conversations.values() if c["user_id"] == user_id),
+        key=lambda c: (c["updated_at"], c["created_at"]),
+        reverse=True,
+    )
+    for conversation in own[limit:]:
+        mock_conversations.pop(conversation["id"], None)
+        mock_messages.pop(conversation["id"], None)
 
 
 def get_conversation(user_id: str, conversation_id: str) -> dict | None:
+    if not _valid_uuid(conversation_id):
+        return None
     if not postgres_enabled():
-        conversation = mock_conversations.get(conversation_id)
-        if not conversation or conversation["user_id"] != user_id:
-            return None
-        messages = mock_messages.get(conversation_id, [])
-        row = dict(conversation)
-        row["message_count"] = len(messages)
-        row["last_message"] = messages[-1]["content"] if messages else None
-        return _conversation_summary(row)
+        with _lock:
+            conversation = mock_conversations.get(conversation_id)
+            if not conversation or conversation["user_id"] != user_id:
+                return None
+            return _mock_summary(conversation)
 
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                select
-                  c.id,
-                  c.mode,
-                  c.title,
-                  c.created_at,
-                  c.updated_at,
-                  (
-                    select count(*)
-                    from public.messages m
-                    where m.conversation_id = c.id
-                  ) as message_count,
-                  (
-                    select m.content
-                    from public.messages m
-                    where m.conversation_id = c.id
-                    order by m.created_at desc, m.id desc
-                    limit 1
-                  ) as last_message
-                from public.conversations c
-                where c.id = %s and c.user_id = %s
-                limit 1
-                """,
-                (conversation_id, user_id),
-            )
-            row = cur.fetchone()
-            return _conversation_summary(row) if row else None
+    with connect() as conn:
+        row = conn.execute(f"{_SUMMARY_SQL} where c.id = %s and c.user_id = %s", (conversation_id, user_id)).fetchone()
+    return _conversation_summary(row) if row else None
 
 
 def list_conversations(user_id: str) -> list[dict]:
+    limit = get_settings().max_conversations_per_user or 1000
     if not postgres_enabled():
-        rows = []
-        for conversation in mock_conversations.values():
-            if conversation["user_id"] != user_id:
-                continue
-            messages = mock_messages.get(conversation["id"], [])
-            row = dict(conversation)
-            row["message_count"] = len(messages)
-            row["last_message"] = messages[-1]["content"] if messages else None
-            rows.append(_conversation_summary(row))
-        return sorted(rows, key=lambda item: item["updated_at"], reverse=True)
+        with _lock:
+            rows = [_mock_summary(c) for c in mock_conversations.values() if c["user_id"] == user_id]
+        return sorted(rows, key=lambda item: item["updated_at"], reverse=True)[:limit]
 
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                select
-                  c.id,
-                  c.mode,
-                  c.title,
-                  c.created_at,
-                  c.updated_at,
-                  count(m.id) as message_count,
-                  (
-                    select m2.content
-                    from public.messages m2
-                    where m2.conversation_id = c.id
-                    order by m2.created_at desc, m2.id desc
-                    limit 1
-                  ) as last_message
-                from public.conversations c
-                left join public.messages m on m.conversation_id = c.id
-                where c.user_id = %s
-                group by c.id
-                order by c.updated_at desc
-                """,
-                (user_id,),
-            )
-            return [_conversation_summary(row) for row in cur.fetchall()]
+    with connect() as conn:
+        rows = conn.execute(
+            f"{_SUMMARY_SQL} where c.user_id = %s order by c.updated_at desc, c.created_at desc limit %s",
+            (user_id, limit),
+        ).fetchall()
+    return [_conversation_summary(row) for row in rows]
 
 
-def update_conversation(user_id: str, conversation_id: str, title: str | None = None, mode: ChatMode | None = None) -> dict | None:
-    conversation = get_conversation(user_id, conversation_id)
-    if not conversation:
+def update_conversation(
+    user_id: str, conversation_id: str, title: str | None = None, mode: ChatMode | None = None
+) -> dict | None:
+    if not _valid_uuid(conversation_id):
         return None
-
     if not postgres_enabled():
-        row = mock_conversations[conversation_id]
-        if title is not None:
-            row["title"] = title.strip()
-        if mode is not None:
-            row["mode"] = mode.value
-        row["updated_at"] = _now_iso()
-        return get_conversation(user_id, conversation_id)
-
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                update public.conversations
-                set
-                  title = coalesce(%s, title),
-                  mode = coalesce(%s, mode),
-                  updated_at = now()
-                where id = %s and user_id = %s
-                returning id
-                """,
-                (title.strip() if title is not None else None, mode.value if mode is not None else None, conversation_id, user_id),
-            )
-            if not cur.fetchone():
+        with _lock:
+            row = mock_conversations.get(conversation_id)
+            if not row or row["user_id"] != user_id:
                 return None
-    return get_conversation(user_id, conversation_id)
+            if title is not None:
+                row["title"] = title
+            if mode is not None:
+                row["mode"] = mode.value
+            row["updated_at"] = _now_iso()
+            return _mock_summary(row)
+
+    with connect() as conn:
+        updated = conn.execute(
+            """
+            update public.conversations
+            set title = coalesce(%s, title), mode = coalesce(%s, mode), updated_at = now()
+            where id = %s and user_id = %s
+            returning id
+            """,
+            (title, mode.value if mode is not None else None, conversation_id, user_id),
+        ).fetchone()
+    return get_conversation(user_id, conversation_id) if updated else None
 
 
 def delete_conversation(user_id: str, conversation_id: str) -> bool:
-    if not get_conversation(user_id, conversation_id):
+    if not _valid_uuid(conversation_id):
         return False
-
     if not postgres_enabled():
-        mock_conversations.pop(conversation_id, None)
-        mock_messages.pop(conversation_id, None)
-        return True
+        with _lock:
+            conversation = mock_conversations.get(conversation_id)
+            if not conversation or conversation["user_id"] != user_id:
+                return False
+            mock_conversations.pop(conversation_id, None)
+            mock_messages.pop(conversation_id, None)
+            return True
 
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "delete from public.conversations where id = %s and user_id = %s",
-                (conversation_id, user_id),
-            )
-            return cur.rowcount > 0
+    with connect() as conn:
+        cursor = conn.execute(
+            "delete from public.conversations where id = %s and user_id = %s", (conversation_id, user_id)
+        )
+        return cursor.rowcount > 0
 
 
-def list_messages(conversation_id: str) -> list[ChatMessage]:
+# ---------------------------------------------------------------------------
+# Tin nhắn
+# ---------------------------------------------------------------------------
+
+
+def list_messages(conversation_id: str, limit: int | None = None) -> list[ChatMessage]:
+    """Tin nhắn theo thứ tự thời gian; `limit` lấy N tin gần nhất. Người gọi phải kiểm tra quyền trước."""
+    if not _valid_uuid(conversation_id):
+        return []
     if not postgres_enabled():
-        return [ChatMessage(role=item["role"], content=item["content"]) for item in mock_messages.get(conversation_id, [])]
+        with _lock:
+            items = list(mock_messages.get(conversation_id, []))
+        if limit is not None:
+            items = items[-limit:] if limit > 0 else []
+        return [ChatMessage(role=item["role"], content=item["content"]) for item in items]
 
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                select role, content
-                from public.messages
-                where conversation_id = %s
-                order by created_at asc, id asc
-                """,
-                (conversation_id,),
-            )
-            return [ChatMessage(role=row["role"], content=row["content"]) for row in cur.fetchall()]
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            select role, content from (
+              select role, content, created_at, seq
+              from public.messages
+              where conversation_id = %(id)s and role in ('user', 'assistant')
+              order by created_at desc, seq desc
+              limit %(limit)s
+            ) recent
+            order by created_at asc, seq asc
+            """,
+            {"id": conversation_id, "limit": limit},
+        ).fetchall()
+    return [ChatMessage(role=row["role"], content=row["content"]) for row in rows]
 
 
-def append_message(conversation_id: str, role: str, content: str) -> None:
+def append_messages(conversation_id: str, messages: list[tuple[str, str]]) -> None:
+    """Lưu một lượt hỏi đáp (nhiều tin) trong cùng một transaction, giữ đúng thứ tự."""
+    messages = [(role, content.strip()) for role, content in messages if content.strip()]
+    if not messages:
+        return
     if not postgres_enabled():
-        messages = mock_messages.setdefault(conversation_id, [])
-        messages.append({"role": role, "content": content, "created_at": _now_iso()})
-        if conversation_id in mock_conversations:
+        with _lock:
+            if conversation_id not in mock_conversations:
+                return
+            target = mock_messages.setdefault(conversation_id, [])
+            for role, content in messages:
+                target.append({"role": role, "content": content, "created_at": _now_iso()})
             mock_conversations[conversation_id]["updated_at"] = _now_iso()
         return
 
-    with _connect() as conn:
-        with conn.transaction():
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    insert into public.messages (conversation_id, role, content)
-                    values (%s, %s, %s)
-                    """,
-                    (conversation_id, role, content),
-                )
-                cur.execute(
-                    "update public.conversations set updated_at = now() where id = %s",
-                    (conversation_id,),
-                )
+    with connect() as conn, conn.transaction():
+        with conn.cursor() as cur:
+            cur.executemany(
+                "insert into public.messages (conversation_id, role, content) values (%s, %s, %s)",
+                [(conversation_id, role, content) for role, content in messages],
+            )
+        conn.execute("update public.conversations set updated_at = now() where id = %s", (conversation_id,))
 
 
 def clear_messages(conversation_id: str) -> None:
     if not postgres_enabled():
-        mock_messages[conversation_id] = []
+        with _lock:
+            mock_messages[conversation_id] = []
         return
 
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute("delete from public.messages where conversation_id = %s", (conversation_id,))
+    with connect() as conn:
+        conn.execute("delete from public.messages where conversation_id = %s", (conversation_id,))
