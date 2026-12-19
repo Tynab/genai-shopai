@@ -10,7 +10,7 @@ The seed file uses `on conflict` upserts, so you can run it multiple times while
 After that, put database access in:
 
 ```txt
-backend/.env
+genai-shopai-be/.env
 ```
 
 Required values:
