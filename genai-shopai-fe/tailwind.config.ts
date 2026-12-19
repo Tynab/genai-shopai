@@ -10,7 +10,9 @@ const config: Config = {
     extend: {
       colors: {
         brand: {
-          orange: "#ee4d2d",
+          // Đủ tương phản 4.5:1 với chữ trắng và nền trắng (WCAG AA).
+          orange: "#c93a1d",
+          "orange-dark": "#a93018",
           teal: "#0f766e",
           ink: "#182230",
           soft: "#f6f7fb"

@@ -21,18 +21,17 @@ body {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
-}
-
-.line-clamp-2 {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
 }
 
 .scrollbar-thin {
   scrollbar-width: thin;
 }
 
+
+:focus-visible {
+  outline: 2px solid #c93a1d;
+  outline-offset: 2px;
+}

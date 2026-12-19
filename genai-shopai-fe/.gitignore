@@ -18,3 +18,9 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# Test
+coverage/
+
+# Next.js tự sinh
+next-env.d.ts

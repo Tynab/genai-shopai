@@ -14,6 +14,15 @@ export type Product = {
   tags: string[];
 };
 
+export type ProductSort = "popular" | "price_asc" | "price_desc" | "rating";
+
+export type ProductQuery = {
+  search?: string;
+  category?: string;
+  maxPrice?: number;
+  sort?: ProductSort;
+};
+
 export type ProductListResponse = {
   products: Product[];
   categories: string[];
@@ -42,6 +51,13 @@ export type Order = {
   created_at: string;
 };
 
+export type CreateOrderPayload = {
+  customer_name: string;
+  phone: string;
+  address: string;
+  items: { product_id: string; quantity: number }[];
+};
+
 export type ChatMode = "with_context" | "without_context";
 
 export type ChatMessage = {
@@ -55,6 +71,7 @@ export type ChatResponse = {
   mode: ChatMode;
   reply: string;
   used_context: boolean;
+  source: "llm" | "fallback";
   messages: ChatMessage[];
 };
 
@@ -67,6 +84,7 @@ export type AuthUser = {
 export type AuthResponse = {
   access_token: string;
   token_type: "bearer";
+  expires_in: number;
   user: AuthUser;
 };
 
