@@ -1,11 +1,12 @@
 "use client";
 
 import { Bot, BookOpen, History, ShieldCheck } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AuthPanel } from "@/components/auth-panel";
 import { Store } from "@/components/store";
-import { getMe, isUnauthorized } from "@/lib/api";
-import { clearToken, loadToken, saveToken } from "@/lib/session";
+import { getMe, isUnauthorized, logoutAll } from "@/lib/api";
+import { clearCart } from "@/lib/cart";
+import { TOKEN_STORAGE_KEY, clearToken, loadToken, saveToken } from "@/lib/session";
 import type { AuthResponse, AuthUser } from "@/lib/types";
 
 type Session = { token: string; user: AuthUser };
@@ -20,6 +21,13 @@ export default function HomePage() {
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(false);
   const [notice, setNotice] = useState("");
+  // Token của phiên hiện tại, để bỏ qua lỗi 401 đến muộn từ một phiên đã đăng xuất.
+  const tokenRef = useRef<string | null>(null);
+
+  const applySession = useCallback((next: Session | null) => {
+    tokenRef.current = next?.token ?? null;
+    setSession(next);
+  }, []);
 
   useEffect(() => {
     const token = loadToken();
@@ -30,7 +38,7 @@ export default function HomePage() {
     }
     const controller = new AbortController();
     getMe(token, controller.signal)
-      .then((user) => setSession({ token, user }))
+      .then((user) => applySession({ token, user }))
       .catch((error) => {
         if (controller.signal.aborted) return;
         // Chỉ xóa token khi máy chủ nói token không còn hợp lệ; mất mạng thì giữ để thử lại sau.
@@ -41,24 +49,64 @@ export default function HomePage() {
         if (!controller.signal.aborted) setReady(true);
       });
     return () => controller.abort();
-  }, []);
+  }, [applySession]);
 
-  const handleAuthenticated = useCallback((response: AuthResponse) => {
-    saveToken(response.access_token);
-    setNotice("");
-    setSession({ token: response.access_token, user: response.user });
-  }, []);
+  // Đồng bộ đăng nhập/đăng xuất giữa các tab: tab khác đổi token thì tab này theo.
+  useEffect(() => {
+    function handleStorage(event: StorageEvent) {
+      if (event.key !== TOKEN_STORAGE_KEY && event.key !== null) return;
+      const token = loadToken();
+      if (token === tokenRef.current) return;
+      if (!token) {
+        applySession(null);
+        setNotice("Bạn đã đăng xuất ở một tab khác.");
+        return;
+      }
+      getMe(token)
+        .then((user) => {
+          if (loadToken() === token) applySession({ token, user });
+        })
+        .catch(() => {
+          if (loadToken() === token) applySession(null);
+        });
+    }
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [applySession]);
+
+  const handleAuthenticated = useCallback(
+    (response: AuthResponse) => {
+      saveToken(response.access_token);
+      setNotice("");
+      applySession({ token: response.access_token, user: response.user });
+    },
+    [applySession]
+  );
 
   const handleLogout = useCallback(() => {
+    // Tự đăng xuất thì xóa luôn giỏ hàng lưu trên máy này (máy có thể dùng chung).
+    if (session) clearCart(session.user.id);
     clearToken();
-    setSession(null);
-  }, []);
+    applySession(null);
+  }, [session, applySession]);
 
-  const handleUnauthorized = useCallback(() => {
-    clearToken();
-    setSession(null);
-    setNotice("Phiên đăng nhập đã hết hạn, bạn đăng nhập lại nhé.");
-  }, []);
+  const handleLogoutAll = useCallback(async () => {
+    if (!session) return;
+    await logoutAll(session.token);
+    handleLogout();
+    setNotice("Đã đăng xuất khỏi mọi thiết bị.");
+  }, [session, handleLogout]);
+
+  // Chỉ đăng xuất khi lỗi 401 thuộc phiên đang mở; phản hồi muộn của phiên cũ thì bỏ qua.
+  const handleUnauthorized = useCallback(
+    (token: string) => {
+      if (token !== tokenRef.current) return;
+      clearToken();
+      applySession(null);
+      setNotice("Phiên đăng nhập đã hết hạn, bạn đăng nhập lại nhé.");
+    },
+    [applySession]
+  );
 
   if (!ready) {
     return (
@@ -81,6 +129,7 @@ export default function HomePage() {
         token={session.token}
         user={session.user}
         onLogout={handleLogout}
+        onLogoutAll={handleLogoutAll}
         onUnauthorized={handleUnauthorized}
       />
     );

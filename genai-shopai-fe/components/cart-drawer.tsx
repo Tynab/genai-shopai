@@ -7,11 +7,10 @@ import {
   type CheckoutForm,
   cartQuantity,
   cartTotal,
-  MAX_QUANTITY,
-  MAX_TOTAL_QUANTITY,
   maxQuantity,
   newIdempotencyKey,
   normalizePhone,
+  orderLimits,
   validateCheckout
 } from "@/lib/cart";
 import { formatVnd } from "@/lib/format";
@@ -60,7 +59,9 @@ export function CartDrawer({
   const asideRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   // Cùng giỏ + cùng thông tin thì dùng lại mã chống gửi trùng: bấm đặt lại sau lỗi mạng không tạo đơn thứ hai.
-  const attemptRef = useRef<{ signature: string; key: string } | null>(null);
+  // Sau lỗi không rõ kết quả (mất mạng, máy chủ lỗi) đơn có thể đã được tạo, nên giữ nguyên mã kể cả khi
+  // người dùng sửa thông tin: backend sẽ báo đơn đã có thay vì tạo đơn thứ hai.
+  const attemptRef = useRef<{ signature: string; key: string; uncertain: boolean } | null>(null);
 
   // Không cho đóng giỏ khi đang gửi đơn, để giỏ không bị sửa giữa chừng.
   const handleClose = () => {
@@ -70,7 +71,7 @@ export function CartDrawer({
 
   const total = cartTotal(items);
   const totalQuantity = cartQuantity(items);
-  const tooMany = totalQuantity > MAX_TOTAL_QUANTITY;
+  const tooMany = totalQuantity > orderLimits.total;
   const fieldErrors = touched ? validateCheckout(form) : {};
 
   function update(field: keyof CheckoutForm, value: string) {
@@ -90,8 +91,8 @@ export function CartDrawer({
       items: items.map((item) => ({ product_id: item.product.id, quantity: item.quantity }))
     };
     const signature = JSON.stringify(payload);
-    if (attemptRef.current?.signature !== signature) {
-      attemptRef.current = { signature, key: newIdempotencyKey() };
+    if (attemptRef.current?.signature !== signature && !attemptRef.current?.uncertain) {
+      attemptRef.current = { signature, key: newIdempotencyKey(), uncertain: false };
     }
 
     setSubmitting(true);
@@ -108,6 +109,11 @@ export function CartDrawer({
         return;
       }
       setError(errorText(checkoutError, "Không thể tạo đơn hàng"));
+      if (attemptRef.current) {
+        const status = checkoutError instanceof ApiError ? checkoutError.status : 0;
+        if (status === 0 || status >= 500) attemptRef.current.uncertain = true;
+        else attemptRef.current = null;
+      }
       if (checkoutError instanceof ApiError && (checkoutError.status === 404 || checkoutError.status === 409)) {
         onStockChanged?.();
       }
@@ -203,7 +209,7 @@ export function CartDrawer({
                           <p className="mt-1 text-xs text-slate-500">
                             {item.quantity >= item.product.stock
                               ? "Đã đạt số lượng còn trong kho."
-                              : `Mỗi đơn mua tối đa ${MAX_QUANTITY} sản phẩm này.`}
+                              : `Mỗi đơn mua tối đa ${orderLimits.perProduct} sản phẩm này.`}
                           </p>
                         ) : null}
                       </div>
@@ -277,7 +283,7 @@ export function CartDrawer({
             ) : null}
             {tooMany ? (
               <p role="alert" className="mb-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">
-                Mỗi đơn tối đa {MAX_TOTAL_QUANTITY} sản phẩm, giỏ đang có {totalQuantity}.
+                Mỗi đơn tối đa {orderLimits.total} sản phẩm, giỏ đang có {totalQuantity}.
               </p>
             ) : null}
             {items.length ? (

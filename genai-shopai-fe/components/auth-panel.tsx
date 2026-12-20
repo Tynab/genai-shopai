@@ -9,13 +9,22 @@ type AuthPanelProps = {
   user: AuthUser | null;
   onAuthenticated: (response: AuthResponse) => void;
   onLogout: () => void;
+  /** Đăng xuất khỏi mọi thiết bị (thu hồi mọi token đã cấp). */
+  onLogoutAll?: () => Promise<void>;
 };
 
 export const MIN_PASSWORD_LENGTH = 8;
+const MIN_DISPLAY_NAME_LENGTH = 2;
+
+/** Tên hiển thị mặc định khi bỏ trống: phần trước @ (nếu đủ dài), không thì cả email. */
+export function defaultDisplayName(email: string) {
+  const local = email.split("@")[0].trim();
+  return (local.length >= MIN_DISPLAY_NAME_LENGTH ? local : email).slice(0, 80);
+}
 const FIELD_CLASS =
   "h-10 w-full rounded-md border border-slate-200 px-3 text-base outline-none focus:border-brand-orange sm:text-sm";
 
-export function AuthPanel({ user, onAuthenticated, onLogout }: AuthPanelProps) {
+export function AuthPanel({ user, onAuthenticated, onLogout, onLogoutAll }: AuthPanelProps) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
@@ -40,6 +49,11 @@ export function AuthPanel({ user, onAuthenticated, onLogout }: AuthPanelProps) {
       setError(`Mật khẩu cần ít nhất ${MIN_PASSWORD_LENGTH} ký tự.`);
       return;
     }
+    const cleanName = displayName.trim();
+    if (mode === "register" && cleanName && cleanName.length < MIN_DISPLAY_NAME_LENGTH) {
+      setError(`Tên hiển thị cần ít nhất ${MIN_DISPLAY_NAME_LENGTH} ký tự.`);
+      return;
+    }
 
     setLoading(true);
     setError("");
@@ -49,7 +63,7 @@ export function AuthPanel({ user, onAuthenticated, onLogout }: AuthPanelProps) {
           ? await register({
               email: cleanEmail,
               password,
-              display_name: displayName.trim() || cleanEmail.split("@")[0]
+              display_name: cleanName || defaultDisplayName(cleanEmail)
             })
           : await login({ email: cleanEmail, password });
       setPassword("");
@@ -57,6 +71,18 @@ export function AuthPanel({ user, onAuthenticated, onLogout }: AuthPanelProps) {
     } catch (authError) {
       setError(errorText(authError, mode === "register" ? "Không tạo được tài khoản." : "Không đăng nhập được."));
     } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleLogoutAll() {
+    if (!onLogoutAll || loading) return;
+    setLoading(true);
+    setError("");
+    try {
+      await onLogoutAll();
+    } catch (logoutError) {
+      setError(errorText(logoutError, "Không đăng xuất được các thiết bị khác."));
       setLoading(false);
     }
   }
@@ -74,15 +100,32 @@ export function AuthPanel({ user, onAuthenticated, onLogout }: AuthPanelProps) {
               {user.display_name} · {user.email}
             </p>
           </div>
-          <button
-            type="button"
-            className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md border border-teal-200 bg-white px-3 text-sm font-bold text-teal-800 hover:bg-teal-100"
-            onClick={onLogout}
-          >
-            <LogOut className="h-4 w-4" />
-            Đăng xuất
-          </button>
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            <button
+              type="button"
+              className="inline-flex h-9 items-center gap-2 rounded-md border border-teal-200 bg-white px-3 text-sm font-bold text-teal-800 hover:bg-teal-100"
+              onClick={onLogout}
+            >
+              <LogOut className="h-4 w-4" />
+              Đăng xuất
+            </button>
+            {onLogoutAll ? (
+              <button
+                type="button"
+                className="text-xs font-semibold text-teal-700 underline-offset-2 hover:underline disabled:text-slate-400"
+                onClick={() => void handleLogoutAll()}
+                disabled={loading}
+              >
+                Đăng xuất mọi thiết bị
+              </button>
+            ) : null}
+          </div>
         </div>
+        {error ? (
+          <p role="alert" className="mt-3 rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-700">
+            {error}
+          </p>
+        ) : null}
       </section>
     );
   }
