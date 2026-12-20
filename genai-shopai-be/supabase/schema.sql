@@ -79,6 +79,9 @@ alter table public.orders add column if not exists expires_at timestamptz;
 -- Đơn mẫu (OD1001-OD1003 trong seed.sql): ai đăng nhập cũng tra được trạng thái, không kèm thông tin khách.
 -- Đơn không gắn tài khoản mà không phải đơn mẫu (ví dụ đơn từ bản trước khi có tài khoản) thì không ai xem được.
 alter table public.orders add column if not exists is_sample boolean not null default false;
+-- Database từ bản trước chưa có cột này: đánh dấu lại 3 đơn mẫu (số đơn thật bắt đầu từ OD1004).
+update public.orders set is_sample = true
+where id in ('OD1001', 'OD1002', 'OD1003') and user_id is null and not is_sample;
 -- Tăng số này để thu hồi mọi token đã cấp của tài khoản (đăng xuất trên mọi thiết bị).
 alter table public.users add column if not exists token_version integer not null default 0;
 drop index if exists public.idx_orders_idempotency_key;

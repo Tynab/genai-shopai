@@ -172,6 +172,12 @@ def test_schema_is_applied_on_startup_when_enabled(client, backend, monkeypatch)
     assert run_sql(
         "select 1 from information_schema.columns where table_name = 'orders' and column_name = 'is_sample'"
     ) == [(1,)]
+    # Database cũ: ba đơn mẫu được đánh dấu lại để ai đăng nhập cũng tra được như trước.
+    assert run_sql("select id from public.orders where is_sample order by id") == [
+        ("OD1001",),
+        ("OD1002",),
+        ("OD1003",),
+    ]
 
 
 # ---------------------------------------------------------------------------

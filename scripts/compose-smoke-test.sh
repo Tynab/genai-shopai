@@ -46,6 +46,20 @@ curl -fsS "$API/api/orders/OD1004" -H "Authorization: Bearer $TOKEN_A" | grep -q
 test "$(code "$API/api/orders/OD1004" -H "Authorization: Bearer $TOKEN_B")" = 404 || fail "người khác phải 404"
 curl -fsS "$API/api/orders/OD1001" -H "Authorization: Bearer $TOKEN_B" | grep -vq '0901001001' || fail "đơn mẫu lộ SĐT"
 
+echo "== đặt lại cùng Idempotency-Key cùng lúc vẫn chỉ một đơn"
+TMP=$(mktemp -d)
+for i in 1 2 3; do
+  code -X POST "$API/api/orders" -H "$JSON" -H "Authorization: Bearer $TOKEN_B" \
+    -H 'Idempotency-Key: smoke-0002' -d "$ORDER" > "$TMP/$i" &
+done
+wait
+CODES=$(for i in 1 2 3; do cat "$TMP/$i"; echo; done | sort | tr '\n' ' ')
+rm -rf "$TMP"
+test "$CODES" = "200 200 201 " || fail "bấm đặt nhiều lần cùng lúc: $CODES"
+
+echo "== ký tự lạ không làm backend báo lỗi database"
+test "$(code "$API/api/products?search=%00")" -lt 500 || fail "ký tự NUL"
+
 echo "== bot và lịch sử chat"
 curl -fsS -X POST "$API/api/chat" -H "$JSON" -H "Authorization: Bearer $TOKEN_A" \
   -d '{"message":"Kiểm tra đơn OD1004"}' | grep -q 'OD1004' || fail "bot tra đơn của mình"
@@ -53,6 +67,10 @@ curl -fsS -X POST "$API/api/chat" -H "$JSON" -H "Authorization: Bearer $TOKEN_B"
   -d '{"message":"Kiểm tra đơn OD1004"}' | grep -q 'chưa tìm thấy' || fail "bot lộ đơn người khác"
 test "$(curl -fsS "$API/api/conversations" -H "Authorization: Bearer $TOKEN_A" \
   | field '["conversations"].__len__()')" = 1 || fail "lịch sử chat"
+
+echo "== đăng xuất mọi thiết bị"
+test "$(code -X POST "$API/api/auth/logout-all" -H "Authorization: Bearer $TOKEN_B")" = 204 || fail "logout-all"
+test "$(code "$API/api/auth/me" -H "Authorization: Bearer $TOKEN_B")" = 401 || fail "token cũ phải hết hiệu lực"
 
 echo "== CORS: mở web bằng localhost hay 127.0.0.1 đều gọi được API"
 for origin in "${WEB/127.0.0.1/localhost}" "$WEB"; do

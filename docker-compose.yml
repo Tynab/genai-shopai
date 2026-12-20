@@ -39,14 +39,19 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:?Đặt POSTGRES_PASSWORD trong file .env}
       DB_DATABASE: genai_shopai
       DB_SSLMODE: disable
+      # Volume database chỉ nạp schema.sql lần đầu; bật để database cũ có cột mới khi nâng cấp.
+      DB_AUTO_MIGRATE: "true"
       LLM_PROVIDER: ${LLM_PROVIDER:-openai}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5-mini}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-}
       # Mặc định cho phép cả localhost và 127.0.0.1 với đúng cổng web đang dùng.
       FRONTEND_ORIGIN: ${PUBLIC_WEB_URL:-http://localhost:${WEB_PORT:-3000},http://127.0.0.1:${WEB_PORT:-3000}}
-      # Chỉ đặt khi có reverse proxy đứng trước backend: IP của proxy, để giới hạn tốc độ theo IP thật của khách.
+      # Chỉ đổi khi có reverse proxy đứng trước backend: IP mà backend thấy khi proxy gọi tới.
+      # Proxy chạy trên máy (nginx, Caddy) gọi vào cổng đã publish thì đó là gateway của mạng bên dưới,
+      # mặc định 172.30.240.1. Kiểm tra bằng client_ip ở /api/health.
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${API_PORT:-8000}:8000"
@@ -62,6 +67,14 @@ services:
         condition: service_healthy
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3000}:3000"
+
+# Mạng cố định để biết trước IP gateway (dùng cho FORWARDED_ALLOW_IPS). Đổi nếu trùng mạng có sẵn trên máy.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${DOCKER_SUBNET:-172.30.240.0/24}
+          gateway: ${DOCKER_GATEWAY:-172.30.240.1}
 
 volumes:
   db-data:
