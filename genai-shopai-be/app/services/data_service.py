@@ -30,7 +30,7 @@ PRODUCT_COLUMNS = """
   id, name, slug, description, price, original_price, category, rating,
   sold_count, stock, image_url, variants, tags
 """
-ORDER_COLUMNS = "id, user_id, customer_name, phone, address, status, total_amount, created_at"
+ORDER_COLUMNS = "id, user_id, is_sample, customer_name, phone, address, status, total_amount, created_at, expires_at"
 
 _SORT_SQL = {
     ProductSort.POPULAR: "sold_count desc, id asc",
@@ -60,6 +60,10 @@ class OutOfStockError(OrderError):
 
 
 class IdempotencyConflictError(OrderError):
+    pass
+
+
+class TooManyPendingOrdersError(OrderError):
     pass
 
 
@@ -175,6 +179,8 @@ def _normalize_order(row: dict, items: list[dict]) -> dict:
     return {
         "id": row["id"],
         "user_id": str(user_id) if user_id else None,
+        "is_sample": bool(row.get("is_sample")),
+        "expires_at": row.get("expires_at"),
         "customer_name": row["customer_name"],
         "phone": row["phone"],
         "address": row["address"],
@@ -186,14 +192,18 @@ def _normalize_order(row: dict, items: list[dict]) -> dict:
 
 
 def _visible_to(order: dict, user_id: str) -> dict | None:
-    """Đơn của chính tài khoản: đầy đủ. Đơn mẫu (không thuộc ai): bỏ tên, số điện thoại, địa chỉ.
-    Đơn của tài khoản khác: None, như thể không có."""
-    owner = order.get("user_id")
-    if owner == user_id:
+    """Đơn của chính tài khoản: đầy đủ. Đơn mẫu: bỏ tên, số điện thoại, địa chỉ.
+    Đơn khác (của tài khoản khác, hoặc đơn cũ không gắn tài khoản): None, như thể không có."""
+    if order.get("user_id") == user_id:
         return order
-    if owner is None:
+    if order.get("is_sample"):
         return {key: value for key, value in order.items() if key not in PII_FIELDS}
     return None
+
+
+def _is_overdue(order: dict) -> bool:
+    expires_at = order.get("expires_at")
+    return order["status"] == NEW_ORDER_STATUS and expires_at is not None and expires_at < datetime.now(UTC)
 
 
 def _get_order_items(conn: psycopg.Connection, order_id: str) -> list[dict]:
@@ -232,11 +242,22 @@ def _get_order(order_id: str) -> dict | None:
 
 def get_order_for_user(order_id: str, user_id: str) -> dict | None:
     order = _get_order(order_id)
+    if order and _is_overdue(order):
+        # Đơn đã quá hạn giữ hàng nhưng chưa được dọn: hủy và trả kho ngay để không hiện "Chờ xác nhận".
+        expire_orders()
+        order = _get_order(order_id)
     return _visible_to(order, user_id) if order else None
 
 
 def list_orders_for_user(user_id: str, limit: int = MAX_ORDERS_PER_LIST) -> list[dict]:
-    _maybe_expire_orders()
+    orders = _list_orders_for_user(user_id, limit)
+    if any(_is_overdue(order) for order in orders):
+        expire_orders()
+        orders = _list_orders_for_user(user_id, limit)
+    return orders
+
+
+def _list_orders_for_user(user_id: str, limit: int) -> list[dict]:
     if not postgres_enabled():
         with mock_data.LOCK:
             own = [order for order in mock_data.ORDERS if order.get("user_id") == user_id]
@@ -340,8 +361,33 @@ def _check_same_request(order: dict, payload: CreateOrderRequest) -> dict:
         and {item["product_id"]: item["quantity"] for item in order["items"]} == payload.merged_quantities()
     )
     if not same:
-        raise IdempotencyConflictError("Mã chống gửi trùng này đã dùng cho một đơn khác")
+        raise IdempotencyConflictError(
+            f"Đơn {order['id']} đã được tạo từ lần gửi trước. Bạn kiểm tra lại đơn đó trước khi đặt thêm nhé."
+        )
     return order
+
+
+def find_idempotent_order(user_id: str, idempotency_key: str, payload: CreateOrderRequest) -> dict | None:
+    """Đơn đã tạo trước đó với cùng Idempotency-Key (gửi lại sau lỗi mạng), hoặc None."""
+    if not postgres_enabled():
+        with mock_data.LOCK:
+            existing = next(
+                (
+                    order
+                    for order in mock_data.ORDERS
+                    if order.get("user_id") == user_id and order.get("idempotency_key") == idempotency_key
+                ),
+                None,
+            )
+            existing = _normalize_order(existing, existing["items"]) if existing else None
+    else:
+        with connect() as conn:
+            existing = _existing_idempotent_order(conn, user_id, idempotency_key)
+    return _check_same_request(existing, payload) if existing else None
+
+
+def _pending_limit_message(limit: int) -> str:
+    return f"Bạn đang có {limit} đơn chờ xác nhận. Đợi shop xác nhận hoặc đơn hết hạn giữ hàng rồi đặt tiếp nhé."
 
 
 def create_order(payload: CreateOrderRequest, user_id: str, idempotency_key: str | None = None) -> tuple[dict, bool]:
@@ -350,28 +396,33 @@ def create_order(payload: CreateOrderRequest, user_id: str, idempotency_key: str
     _maybe_expire_orders()
     if not postgres_enabled():
         return _create_mock_order(payload, user_id, idempotency_key)
-
-    if idempotency_key:
-        with connect() as conn:
-            existing = _existing_idempotent_order(conn, user_id, idempotency_key)
-        if existing:
-            return _check_same_request(existing, payload), False
-
-    try:
-        return _create_postgres_order(payload, user_id, idempotency_key), True
-    except psycopg.errors.UniqueViolation:
-        # Hai request cùng Idempotency-Key chạy song song: request kia đã tạo đơn trước.
-        if not idempotency_key:
-            raise
-        with connect() as conn:
-            existing = _existing_idempotent_order(conn, user_id, idempotency_key)
-        if existing is None:
-            raise
-        return _check_same_request(existing, payload), False
+    return _create_postgres_order(payload, user_id, idempotency_key)
 
 
-def _create_postgres_order(payload: CreateOrderRequest, user_id: str, idempotency_key: str | None) -> dict:
+def _create_postgres_order(payload: CreateOrderRequest, user_id: str, idempotency_key: str | None) -> tuple[dict, bool]:
+    settings = get_settings()
     with connect() as conn, conn.transaction():
+        # Khóa theo tài khoản: các lần đặt cùng lúc của một tài khoản chạy lần lượt, nên bấm đặt hai lần
+        # với cùng Idempotency-Key luôn nhận lại đơn đầu tiên (kể cả khi đơn đó vừa lấy hết hàng),
+        # và giới hạn số đơn chờ xác nhận không bị vượt khi gửi song song.
+        conn.execute("select pg_advisory_xact_lock(hashtextextended('order:' || %s, 0))", (user_id,))
+        if idempotency_key:
+            existing = _existing_idempotent_order(conn, user_id, idempotency_key)
+            if existing:
+                return _check_same_request(existing, payload), False
+
+        limit = settings.order_max_pending_per_user
+        if limit > 0:
+            pending = conn.execute(
+                """
+                select count(*) as n from public.orders
+                where user_id = %s and status = %s and (expires_at is null or expires_at > now())
+                """,
+                (user_id, NEW_ORDER_STATUS),
+            ).fetchone()["n"]
+            if pending >= limit:
+                raise TooManyPendingOrdersError(_pending_limit_message(limit))
+
         order_items = []
         # Sắp theo mã để hai đơn cùng lúc luôn khóa các dòng sản phẩm theo cùng thứ tự (tránh deadlock).
         for product_id, quantity in sorted(payload.merged_quantities().items()):
@@ -422,7 +473,7 @@ def _create_postgres_order(payload: CreateOrderRequest, user_id: str, idempotenc
                 "insert into public.order_items (order_id, product_id, quantity, price) values (%s, %s, %s, %s)",
                 [(order["id"], item["product_id"], item["quantity"], item["price"]) for item in order_items],
             )
-        return _normalize_order(order, order_items)
+        return _normalize_order(order, order_items), True
 
 
 def _create_mock_order(payload: CreateOrderRequest, user_id: str, idempotency_key: str | None) -> tuple[dict, bool]:
@@ -439,6 +490,16 @@ def _create_mock_order(payload: CreateOrderRequest, user_id: str, idempotency_ke
             )
             if existing:
                 return _check_same_request(_normalize_order(existing, existing["items"]), payload), False
+
+        limit = get_settings().order_max_pending_per_user
+        if limit > 0:
+            pending = [
+                order
+                for order in mock_data.ORDERS
+                if order.get("user_id") == user_id and order["status"] == NEW_ORDER_STATUS and not _is_overdue(order)
+            ]
+            if len(pending) >= limit:
+                raise TooManyPendingOrdersError(_pending_limit_message(limit))
 
         products = []
         for product_id, quantity in sorted(quantities.items()):
@@ -466,6 +527,7 @@ def _create_mock_order(payload: CreateOrderRequest, user_id: str, idempotency_ke
         order = {
             "id": f"OD{max(numbers, default=1000) + 1}",
             "user_id": user_id,
+            "is_sample": False,
             "customer_name": payload.customer_name,
             "phone": payload.phone,
             "address": payload.address,

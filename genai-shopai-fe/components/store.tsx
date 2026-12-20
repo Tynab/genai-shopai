@@ -7,9 +7,10 @@ import { CartDrawer } from "@/components/cart-drawer";
 import { ChatWidget } from "@/components/chat-widget";
 import { ProductCard } from "@/components/product-card";
 import { ProductDialog } from "@/components/product-dialog";
-import { ALL_CATEGORIES, ApiError, errorText, getProduct, getProducts } from "@/lib/api";
+import { ALL_CATEGORIES, ApiError, errorText, getMeta, getProduct, getProducts } from "@/lib/api";
 import {
   addItem,
+  applyOrderLimits,
   cartStorageKey,
   cartQuantity,
   cartTotal,
@@ -45,10 +46,12 @@ type StoreProps = {
   token: string;
   user: AuthUser;
   onLogout: () => void;
-  onUnauthorized: () => void;
+  onLogoutAll?: () => Promise<void>;
+  /** Gọi kèm token của request bị 401, để trang bỏ qua lỗi đến muộn của phiên cũ. */
+  onUnauthorized: (token: string) => void;
 };
 
-export function Store({ token, user, onLogout, onUnauthorized }: StoreProps) {
+export function Store({ token, user, onLogout, onLogoutAll, onUnauthorized }: StoreProps) {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<string[]>([ALL_CATEGORIES]);
   // searchInput là chữ đang gõ; search là từ khóa đã áp dụng (sau debounce hoặc ngay khi chọn chip).
@@ -68,6 +71,20 @@ export function Store({ token, user, onLogout, onUnauthorized }: StoreProps) {
   const [error, setError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [cartNotice, setCartNotice] = useState("");
+  const handleUnauthorized = useCallback(() => onUnauthorized(token), [onUnauthorized, token]);
+
+  // Giới hạn số lượng mỗi đơn lấy từ backend, để giỏ hàng khớp cấu hình máy chủ.
+  const [, setLimitsVersion] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    getMeta(controller.signal)
+      .then((meta) => {
+        applyOrderLimits(meta);
+        setLimitsVersion((version) => version + 1);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
 
   // Giỏ hàng lưu trong localStorage để không mất khi tải lại trang.
   useEffect(() => {
@@ -160,8 +177,9 @@ export function Store({ token, user, onLogout, onUnauthorized }: StoreProps) {
     setReloadKey((key) => key + 1);
   }
 
-  // Backend báo hết hàng / sản phẩm không còn: lấy lại từng sản phẩm trong giỏ.
-  async function handleStockChanged() {
+  // Lấy lại từng sản phẩm trong giỏ (giá, tồn kho) để giỏ không giữ dữ liệu cũ.
+  async function refreshCartFromServer() {
+    if (!cartItems.length) return;
     const results = await Promise.allSettled(cartItems.map((item) => getProduct(item.product.id)));
     const fresh: Product[] = [];
     const removed: string[] = [];
@@ -171,10 +189,20 @@ export function Store({ token, user, onLogout, onUnauthorized }: StoreProps) {
     });
     setCartItems((current) => {
       const next = refreshItems(current, fresh, removed);
-      if (next !== current) setCartNotice("Giỏ hàng vừa được cập nhật theo tồn kho mới, bạn kiểm tra lại trước khi đặt.");
+      if (next !== current) setCartNotice("Giỏ hàng vừa được cập nhật theo giá và tồn kho mới, bạn kiểm tra lại trước khi đặt.");
       return next;
     });
+  }
+
+  // Backend báo hết hàng / sản phẩm không còn: cập nhật giỏ và tải lại danh sách.
+  async function handleStockChanged() {
+    await refreshCartFromServer();
     setReloadKey((key) => key + 1);
+  }
+
+  function openCart() {
+    setCartOpen(true);
+    void refreshCartFromServer();
   }
 
   const quantity = cartQuantity(cartItems);
@@ -194,7 +222,7 @@ export function Store({ token, user, onLogout, onUnauthorized }: StoreProps) {
             <button
               type="button"
               className="relative inline-flex h-11 w-11 items-center justify-center rounded-md bg-brand-ink text-white lg:hidden"
-              onClick={() => setCartOpen(true)}
+              onClick={openCart}
               aria-label={`Mở giỏ hàng (${quantity} sản phẩm)`}
             >
               <ShoppingCart className="h-5 w-5" />
@@ -222,7 +250,7 @@ export function Store({ token, user, onLogout, onUnauthorized }: StoreProps) {
             <button
               type="button"
               className="hidden h-11 items-center justify-center gap-2 rounded-md bg-brand-ink px-4 text-sm font-bold text-white hover:bg-slate-700 lg:inline-flex"
-              onClick={() => setCartOpen(true)}
+              onClick={openCart}
             >
               <ShoppingCart className="h-4 w-4" />
               Giỏ hàng ({quantity})
@@ -266,7 +294,7 @@ export function Store({ token, user, onLogout, onUnauthorized }: StoreProps) {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2">
-              <AuthPanel user={user} onAuthenticated={() => undefined} onLogout={onLogout} />
+              <AuthPanel user={user} onAuthenticated={() => undefined} onLogout={onLogout} onLogoutAll={onLogoutAll} />
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
               <p className="text-sm text-slate-500">Sản phẩm đang hiển thị</p>
@@ -419,17 +447,23 @@ export function Store({ token, user, onLogout, onUnauthorized }: StoreProps) {
       <CartDrawer
         open={cartOpen}
         token={token}
-        onUnauthorized={onUnauthorized}
+        onUnauthorized={handleUnauthorized}
         items={cartItems}
         onClose={() => setCartOpen(false)}
-        onUpdateQuantity={(productId, nextQuantity) => setCartItems((current) => setQuantity(current, productId, nextQuantity))}
-        onRemove={(productId) => setCartItems((current) => removeItem(current, productId))}
+        onUpdateQuantity={(productId, nextQuantity) => {
+          setCartNotice("");
+          setCartItems((current) => setQuantity(current, productId, nextQuantity));
+        }}
+        onRemove={(productId) => {
+          setCartNotice("");
+          setCartItems((current) => removeItem(current, productId));
+        }}
         onOrderCreated={handleOrderCreated}
         onStockChanged={() => void handleStockChanged()}
         notice={cartNotice}
       />
       <div inert={overlayOpen}>
-        <ChatWidget token={token} user={user} onUnauthorized={onUnauthorized} />
+        <ChatWidget token={token} user={user} onUnauthorized={handleUnauthorized} />
       </div>
     </main>
   );

@@ -159,6 +159,16 @@ export function getMe(token: string, signal?: AbortSignal) {
   return request<AuthUser>("/api/auth/me", { token, signal });
 }
 
+export function logoutAll(token: string) {
+  return request<void>("/api/auth/logout-all", { method: "POST", token });
+}
+
+export function getMeta(signal?: AbortSignal) {
+  return request<{ order_max_quantity_per_product: number; order_max_total_quantity: number }>("/api/meta", {
+    signal
+  });
+}
+
 export function listConversations(token: string) {
   return request<ConversationListResponse>("/api/conversations", { token });
 }

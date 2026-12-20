@@ -21,7 +21,7 @@ jobs:
         working-directory: genai-shopai-be
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
         env:
           POSTGRES_DB: genai_shopai_test
           POSTGRES_HOST_AUTH_METHOD: trust
@@ -49,7 +49,7 @@ jobs:
       - run: ruff format --check .
       - run: pytest
       - name: Kiểm tra lỗ hổng dependency
-        run: pip install pip-audit && pip-audit -r requirements.txt
+        run: pip install pip-audit==2.10.1 && pip-audit -r requirements.txt
 
   frontend:
     name: Frontend (lint, typecheck, test, build)

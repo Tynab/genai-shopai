@@ -3,6 +3,7 @@
 import { Bot, MessageCircle, Plus, Send, Trash2, X } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   deleteConversation,
   errorText,
   getConversation,
@@ -145,6 +146,12 @@ export function ChatWidget({ token, user, onUnauthorized }: ChatWidgetProps) {
       if (session !== sessionRef.current) return;
       const text = handleError(error, "Không gửi được tin nhắn, thử lại nhé.");
       if (text === null) return;
+      // Cuộc trò chuyện đã bị xóa ở nơi khác (404) hoặc đã đầy (409): tin nhắn sau sẽ mở cuộc trò chuyện mới
+      // thay vì lỗi mãi với mã cũ.
+      if (error instanceof ApiError && (error.status === 404 || error.status === 409) && conversationId) {
+        setConversationId(undefined);
+        void refreshConversations();
+      }
       setMessages((current) => [...current, { role: "assistant", content: text, error: true }]);
       // Gửi lỗi thì trả lại chữ vào ô nhập để khỏi gõ lại.
       setInput((current) => current || trimmed);
@@ -191,11 +198,15 @@ export function ChatWidget({ token, user, onUnauthorized }: ChatWidgetProps) {
 
     const deletingId = conversationId;
     startNewChat();
+    const session = sessionRef.current;
     try {
       await deleteConversation(deletingId, token);
     } catch (error) {
       const text = handleError(error, "Không xóa được cuộc trò chuyện.");
-      if (text !== null) setMessages([{ role: "assistant", content: text, error: true }]);
+      // Thêm lỗi vào cuối, không xóa cuộc trò chuyện mới người dùng có thể đã bắt đầu gõ trong lúc chờ.
+      if (text !== null && session === sessionRef.current) {
+        setMessages((current) => [...current, { role: "assistant", content: text, error: true }]);
+      }
     }
     void refreshConversations();
   }
@@ -206,7 +217,8 @@ export function ChatWidget({ token, user, onUnauthorized }: ChatWidgetProps) {
   }
 
   function switchMode(nextMode: ChatMode) {
-    if (nextMode === mode && !conversationId) return;
+    // Bấm lại chế độ đang dùng thì giữ nguyên cuộc trò chuyện; muốn mở mới thì dùng nút "+".
+    if (nextMode === mode) return;
     startNewChat(nextMode);
   }
 

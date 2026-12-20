@@ -63,12 +63,14 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) chạy trên mỗi pul
 
 - Backend: `ruff`, `pytest` trên cả dữ liệu mẫu và PostgreSQL 16, `pip-audit`
 - Frontend: ESLint, TypeScript, Vitest, `next build`, `npm audit`
-- Docker Compose: dựng cả hệ thống rồi chạy [scripts/compose-smoke-test.sh](scripts/compose-smoke-test.sh): đăng ký, đặt đơn (kể cả gửi lại cùng `Idempotency-Key`), kiểm tra người khác không xem được đơn, hỏi bot, CORS và header bảo mật qua HTTP thật
+- Docker Compose: dựng cả hệ thống rồi chạy [scripts/compose-smoke-test.sh](scripts/compose-smoke-test.sh): đăng ký, đặt đơn (kể cả gửi lại hay bấm nhiều lần cùng `Idempotency-Key`), đăng xuất mọi thiết bị, kiểm tra người khác không xem được đơn, hỏi bot, CORS và header bảo mật qua HTTP thật
 
 ## Bảo mật và giới hạn nên biết
 
 - Token đăng nhập ký bằng `AUTH_SECRET_KEY`. Docker Compose chạy backend với `APP_ENV=production` nên bắt buộc khóa này dài ít nhất 32 ký tự; giá trị mẫu cũ trong repo bị từ chối.
 - Đơn hàng gắn với tài khoản đã đặt: chỉ chủ đơn xem được tên, số điện thoại, địa chỉ; bot cũng chỉ đọc đơn của chính tài khoản đang chat và 3 đơn mẫu.
-- Đơn mới giữ hàng 24 giờ (`ORDER_HOLD_HOURS`); chưa có trang quản trị xác nhận đơn nên đơn quá hạn tự chuyển "Đã hủy" và trả tồn kho.
+- Đơn mới giữ hàng 2 giờ (`ORDER_HOLD_HOURS`); chưa có trang quản trị xác nhận đơn nên đơn quá hạn tự chuyển "Đã hủy" và trả tồn kho. Mỗi tài khoản có tối đa 3 đơn đang chờ (`ORDER_MAX_PENDING_PER_USER`), để một tài khoản không giữ hết hàng.
 - Mỗi đơn tối đa 10 sản phẩm cho mỗi loại và 30 sản phẩm tất cả; đăng nhập, đăng ký, chat và đặt đơn đều có giới hạn tốc độ. Các giới hạn này nằm trong bộ nhớ từng tiến trình backend, chạy nhiều replica thì nên giới hạn thêm ở reverse proxy.
+- Đặt reverse proxy (nginx, Caddy) trên máy trước Docker Compose: giữ `BIND_ADDRESS=127.0.0.1`, đặt `FORWARDED_ALLOW_IPS` bằng `DOCKER_GATEWAY` (mặc định `172.30.240.1`) trong `.env`, rồi gọi `/api/health` qua proxy để chắc `client_ip` là IP của khách. Sai chỗ này thì mọi khách dùng chung một giới hạn tốc độ.
+- Nâng cấp từ bản cũ: Docker Compose tự cập nhật schema khi backend khởi động (`DB_AUTO_MIGRATE=true`), dữ liệu cũ giữ nguyên. Chạy Supabase thì chạy lại `supabase/schema.sql` trong SQL Editor.
 - Token lưu trong `localStorage` của trình duyệt cho đơn giản; sản phẩm thật nên cân nhắc cookie `HttpOnly`.

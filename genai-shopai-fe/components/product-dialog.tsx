@@ -35,13 +35,13 @@ export function ProductDialog({ product, onClose, onAddToCart }: ProductDialogPr
         role="dialog"
         aria-modal="true"
         aria-labelledby="product-dialog-title"
-        className="grid max-h-[90vh] w-full max-w-4xl overflow-hidden rounded-lg bg-white shadow-panel md:grid-cols-2"
+        className="grid max-h-[90dvh] w-full max-w-4xl overflow-hidden rounded-lg bg-white shadow-panel md:grid-cols-2"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="max-h-[40vh] bg-slate-100 md:max-h-none md:min-h-80">
           <img src={sizedImage(product.image_url, 900)} alt={product.name} className="h-full w-full object-cover" />
         </div>
-        <div className="flex max-h-[50vh] flex-col overflow-y-auto p-6 md:max-h-[90vh]">
+        <div className="flex max-h-[50vh] flex-col overflow-y-auto p-6 md:max-h-[90dvh]">
           <div className="flex items-start justify-between gap-4">
             <div>
               <p className="text-sm font-bold text-brand-orange">{product.category}</p>

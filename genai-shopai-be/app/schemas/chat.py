@@ -19,7 +19,8 @@ class ChatMessage(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_LENGTH)
     conversation_id: str | None = Field(default=None, max_length=64)
-    mode: ChatMode = ChatMode.WITH_CONTEXT
+    # Không gửi: cuộc trò chuyện cũ giữ chế độ đã lưu, cuộc trò chuyện mới mặc định nhớ ngữ cảnh.
+    mode: ChatMode | None = None
 
     @field_validator("message")
     @classmethod
@@ -27,6 +28,8 @@ class ChatRequest(BaseModel):
         value = value.strip()
         if not value:
             raise ValueError("Tin nhắn không được để trống")
+        if "\x00" in value:
+            raise ValueError("Tin nhắn chứa ký tự không hợp lệ")
         return value
 
 

@@ -11,6 +11,8 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY app ./app
+# schema.sql chạy khi khởi động nếu DB_AUTO_MIGRATE=true (docker compose bật sẵn).
+COPY supabase/schema.sql ./supabase/schema.sql
 
 RUN useradd --system --uid 10001 --home-dir /app shopai
 USER shopai

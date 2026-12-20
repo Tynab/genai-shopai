@@ -38,6 +38,37 @@ class RateLimiter:
             hits.append(now)
             return True
 
+    def is_limited(self, key: str) -> bool:
+        """Đã chạm giới hạn chưa, không tính thêm lượt (dùng khi chỉ đếm lần thất bại)."""
+        if self.limit <= 0:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            hits = self._hits.get(key)
+            if not hits:
+                return False
+            while hits and now - hits[0] >= self.window:
+                hits.popleft()
+            return len(hits) >= self.limit
+
+    def record(self, key: str) -> None:
+        """Tính một lượt mà không kiểm tra giới hạn."""
+        if self.limit <= 0:
+            return
+        now = time.monotonic()
+        with self._lock:
+            hits = self._hits.get(key)
+            if hits is None:
+                if len(self._hits) >= self.max_keys:
+                    self._prune(now)
+                hits = self._hits[key] = deque()
+            hits.append(now)
+
+    def ensure_not_limited(self, key: str, message: str) -> None:
+        """Ném 429 kèm Retry-After nếu đã chạm giới hạn; không tính thêm lượt."""
+        if self.is_limited(key):
+            raise HTTPException(status_code=429, detail=message, headers={"Retry-After": str(self.retry_after(key))})
+
     def retry_after(self, key: str) -> int:
         with self._lock:
             hits = self._hits.get(key)

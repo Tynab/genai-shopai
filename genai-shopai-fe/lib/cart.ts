@@ -6,13 +6,18 @@ const CART_STORAGE_PREFIX = "shopai.cart.v2.";
 export function cartStorageKey(userId: string) {
   return `${CART_STORAGE_PREFIX}${userId}`;
 }
-// Khớp giới hạn mặc định của backend (ORDER_MAX_QUANTITY_PER_PRODUCT, ORDER_MAX_TOTAL_QUANTITY).
-export const MAX_QUANTITY = 10;
-export const MAX_TOTAL_QUANTITY = 30;
+// Giới hạn đặt hàng: mặc định khớp backend, được cập nhật từ GET /api/meta khi vào cửa hàng
+// (ORDER_MAX_QUANTITY_PER_PRODUCT, ORDER_MAX_TOTAL_QUANTITY).
+export const orderLimits = { perProduct: 10, total: 30 };
+
+export function applyOrderLimits(limits: { order_max_quantity_per_product: number; order_max_total_quantity: number }) {
+  if (limits.order_max_quantity_per_product > 0) orderLimits.perProduct = limits.order_max_quantity_per_product;
+  if (limits.order_max_total_quantity > 0) orderLimits.total = limits.order_max_total_quantity;
+}
 export const PHONE_PATTERN = /^0[1-9]\d{8,9}$/;
 
 export function maxQuantity(product: Product) {
-  return Math.max(0, Math.min(product.stock, MAX_QUANTITY));
+  return Math.max(0, Math.min(product.stock, orderLimits.perProduct));
 }
 
 export function addItem(items: CartItem[], product: Product): CartItem[] {
@@ -164,6 +169,15 @@ export function loadCart(userId: string): CartItem[] {
     return items;
   } catch {
     return [];
+  }
+}
+
+/** Xóa giỏ của tài khoản khỏi trình duyệt (khi người dùng tự đăng xuất trên máy dùng chung). */
+export function clearCart(userId: string) {
+  try {
+    window.localStorage.removeItem(cartStorageKey(userId));
+  } catch {
+    // bỏ qua
   }
 }
 

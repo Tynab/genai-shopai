@@ -43,6 +43,17 @@ def _float(name: str, default: float) -> float:
         raise ValueError(f"{name} phải là số, đang là {raw!r}") from exc
 
 
+def _bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} phải là true hoặc false, đang là {raw!r}")
+
+
 def _list(name: str, default: str) -> list[str]:
     raw = os.getenv(name, "").strip() or default
     return [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
@@ -54,7 +65,9 @@ class Settings:
 
     auth_secret_key: str = ""
     auth_token_ttl_seconds: int = 60 * 60 * 24 * 7
+    # Số lần đăng nhập SAI mỗi phút: theo IP, và theo cặp (email, IP) để không ai khóa được tài khoản người khác.
     auth_login_rate_limit_per_minute: int = 10
+    auth_login_failures_per_email_per_minute: int = 5
     auth_register_rate_limit_per_hour: int = 10
 
     llm_provider: str = "openai"
@@ -66,6 +79,8 @@ class Settings:
     llm_max_output_tokens: int = 2000
     llm_max_concurrent: int = 8
     llm_max_calls_per_minute: int = 60
+    llm_max_calls_per_user_per_minute: int = 10
+    llm_reasoning_effort: str = ""
 
     frontend_origins: list[str] = field(default_factory=list)
 
@@ -77,15 +92,18 @@ class Settings:
     db_sslmode: str = "require"
     db_sslrootcert: str = ""
     db_pool_max_size: int = 5
+    db_auto_migrate: bool = False
 
     order_max_quantity_per_product: int = 10
     order_max_total_quantity: int = 30
-    order_hold_hours: float = 24.0
+    order_hold_hours: float = 2.0
     order_rate_limit_per_hour: int = 10
+    order_max_pending_per_user: int = 3
 
     max_history_messages: int = 16
     chat_rate_limit_per_minute: int = 20
     max_conversations_per_user: int = 200
+    max_messages_per_conversation: int = 200
 
     @property
     def is_production(self) -> bool:
@@ -126,6 +144,7 @@ def get_settings() -> Settings:
         auth_secret_key=os.getenv("AUTH_SECRET_KEY", "").strip(),
         auth_token_ttl_seconds=_int("AUTH_TOKEN_TTL_SECONDS", 60 * 60 * 24 * 7),
         auth_login_rate_limit_per_minute=_int("AUTH_LOGIN_RATE_LIMIT_PER_MINUTE", 10),
+        auth_login_failures_per_email_per_minute=_int("AUTH_LOGIN_FAILURES_PER_EMAIL_PER_MINUTE", 5),
         auth_register_rate_limit_per_hour=_int("AUTH_REGISTER_RATE_LIMIT_PER_HOUR", 10),
         llm_provider=provider,
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
@@ -136,6 +155,8 @@ def get_settings() -> Settings:
         llm_max_output_tokens=_int("LLM_MAX_OUTPUT_TOKENS", 2000),
         llm_max_concurrent=_int("LLM_MAX_CONCURRENT", 8),
         llm_max_calls_per_minute=_int("LLM_MAX_CALLS_PER_MINUTE", 60),
+        llm_max_calls_per_user_per_minute=_int("LLM_MAX_CALLS_PER_USER_PER_MINUTE", 10),
+        llm_reasoning_effort=os.getenv("LLM_REASONING_EFFORT", "").strip().lower(),
         frontend_origins=_list("FRONTEND_ORIGIN", "http://localhost:3000,http://127.0.0.1:3000"),
         db_host=os.getenv("DB_HOST", "").strip(),
         db_port=_int("DB_PORT", 5432),
@@ -145,11 +166,14 @@ def get_settings() -> Settings:
         db_sslmode=os.getenv("DB_SSLMODE", "").strip() or "require",
         db_sslrootcert=os.getenv("DB_SSLROOTCERT", "").strip(),
         db_pool_max_size=_int("DB_POOL_MAX_SIZE", 5),
+        db_auto_migrate=_bool("DB_AUTO_MIGRATE", False),
         order_max_quantity_per_product=_int("ORDER_MAX_QUANTITY_PER_PRODUCT", 10),
         order_max_total_quantity=_int("ORDER_MAX_TOTAL_QUANTITY", 30),
-        order_hold_hours=_float("ORDER_HOLD_HOURS", 24.0),
+        order_hold_hours=_float("ORDER_HOLD_HOURS", 2.0),
         order_rate_limit_per_hour=_int("ORDER_RATE_LIMIT_PER_HOUR", 10),
+        order_max_pending_per_user=_int("ORDER_MAX_PENDING_PER_USER", 3),
         max_history_messages=_int("MAX_HISTORY_MESSAGES", 16),
         chat_rate_limit_per_minute=_int("CHAT_RATE_LIMIT_PER_MINUTE", 20),
         max_conversations_per_user=_int("MAX_CONVERSATIONS_PER_USER", 200),
+        max_messages_per_conversation=_int("MAX_MESSAGES_PER_CONVERSATION", 200),
     )

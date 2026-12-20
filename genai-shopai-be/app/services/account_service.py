@@ -19,6 +19,10 @@ class EmailTakenError(Exception):
     pass
 
 
+class ConversationNotFoundError(Exception):
+    pass
+
+
 _lock = threading.RLock()
 mock_users_by_id: dict[str, dict] = {}
 mock_users_by_email: dict[str, dict] = {}
@@ -56,7 +60,13 @@ def _valid_uuid(value: str) -> bool:
 
 
 def _public_user(row: dict) -> dict:
-    return {"id": str(row["id"]), "email": row["email"], "display_name": row["display_name"]}
+    # token_version chỉ dùng nội bộ để thu hồi token, không trả ra API (UserPublic bỏ qua trường thừa).
+    return {
+        "id": str(row["id"]),
+        "email": row["email"],
+        "display_name": row["display_name"],
+        "token_version": int(row.get("token_version") or 0),
+    }
 
 
 def _conversation_summary(row: dict) -> dict:
@@ -86,7 +96,7 @@ def get_user_by_email(email: str) -> dict | None:
 
     with connect() as conn:
         row = conn.execute(
-            "select id, email, display_name, password_hash from public.users where lower(email) = %s limit 1",
+            "select id, email, display_name, password_hash, token_version from public.users where lower(email) = %s limit 1",
             (normalized,),
         ).fetchone()
     return _public_user(row) | {"password_hash": row["password_hash"]} if row else None
@@ -101,7 +111,9 @@ def get_user_by_id(user_id: str) -> dict | None:
             return _public_user(user) if user else None
 
     with connect() as conn:
-        row = conn.execute("select id, email, display_name from public.users where id = %s", (user_id,)).fetchone()
+        row = conn.execute(
+            "select id, email, display_name, token_version from public.users where id = %s", (user_id,)
+        ).fetchone()
     return _public_user(row) if row else None
 
 
@@ -116,6 +128,7 @@ def create_user(email: str, display_name: str, password_hash: str) -> dict:
                 "email": normalized,
                 "display_name": display_name,
                 "password_hash": password_hash,
+                "token_version": 0,
                 "created_at": _now_iso(),
             }
             mock_users_by_id[user["id"]] = user
@@ -128,7 +141,7 @@ def create_user(email: str, display_name: str, password_hash: str) -> dict:
                 """
                 insert into public.users (email, display_name, password_hash)
                 values (%s, %s, %s)
-                returning id, email, display_name
+                returning id, email, display_name, token_version
                 """,
                 (normalized, display_name, password_hash),
             ).fetchone()
@@ -136,6 +149,18 @@ def create_user(email: str, display_name: str, password_hash: str) -> dict:
         # Hai lần đăng ký cùng email chạy song song, hoặc email đã có với chữ hoa/thường khác.
         raise EmailTakenError("Email này đã được đăng ký.") from exc
     return _public_user(row)
+
+
+def bump_token_version(user_id: str) -> None:
+    """Tăng phiên bản token: mọi token đã cấp trước đó hết hiệu lực."""
+    if not postgres_enabled():
+        with _lock:
+            user = mock_users_by_id.get(user_id)
+            if user:
+                user["token_version"] = int(user.get("token_version") or 0) + 1
+        return
+    with connect() as conn:
+        conn.execute("update public.users set token_version = token_version + 1 where id = %s", (user_id,))
 
 
 # ---------------------------------------------------------------------------
@@ -339,23 +364,28 @@ def append_messages(conversation_id: str, messages: list[tuple[str, str]]) -> No
     messages = [(role, content.strip()) for role, content in messages if content.strip()]
     if not messages:
         return
+    gone = "Cuộc trò chuyện này vừa bị xóa, bạn mở cuộc trò chuyện mới nhé."
     if not postgres_enabled():
         with _lock:
             if conversation_id not in mock_conversations:
-                return
+                raise ConversationNotFoundError(gone)
             target = mock_messages.setdefault(conversation_id, [])
             for role, content in messages:
                 target.append({"role": role, "content": content, "created_at": _now_iso()})
             mock_conversations[conversation_id]["updated_at"] = _now_iso()
         return
 
-    with connect() as conn, conn.transaction():
-        with conn.cursor() as cur:
-            cur.executemany(
-                "insert into public.messages (conversation_id, role, content) values (%s, %s, %s)",
-                [(conversation_id, role, content) for role, content in messages],
-            )
-        conn.execute("update public.conversations set updated_at = now() where id = %s", (conversation_id,))
+    try:
+        with connect() as conn, conn.transaction():
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "insert into public.messages (conversation_id, role, content) values (%s, %s, %s)",
+                    [(conversation_id, role, content) for role, content in messages],
+                )
+            conn.execute("update public.conversations set updated_at = now() where id = %s", (conversation_id,))
+    except psycopg.errors.ForeignKeyViolation as exc:
+        # Cuộc trò chuyện bị xóa (ở tab khác, hoặc bị đẩy ra khi vượt giới hạn) trong lúc chờ mô hình trả lời.
+        raise ConversationNotFoundError(gone) from exc
 
 
 def clear_messages(conversation_id: str) -> None:

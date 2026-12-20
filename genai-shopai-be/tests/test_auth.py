@@ -107,17 +107,77 @@ def test_expired_token_and_deleted_user_are_rejected(client):
     assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {not_uuid}"}).status_code == 401
 
 
-def test_login_is_rate_limited_per_email(client, monkeypatch):
-    set_env(monkeypatch, "AUTH_LOGIN_RATE_LIMIT_PER_MINUTE", 3)
+def _login(client, email: str, password: str) -> int:
+    return client.post("/api/auth/login", json={"email": email, "password": password}).status_code
+
+
+def test_wrong_passwords_are_limited_per_email_and_ip(client, monkeypatch):
+    set_env(monkeypatch, "AUTH_LOGIN_FAILURES_PER_EMAIL_PER_MINUTE", 3)
     register(client, email="limit@example.com")
-    codes = [
-        client.post("/api/auth/login", json={"email": "limit@example.com", "password": WRONG_PASSWORD}).status_code
-        for _ in range(4)
-    ]
-    assert codes == [401, 401, 401, 429]
+    assert [_login(client, "limit@example.com", WRONG_PASSWORD) for _ in range(4)] == [401, 401, 401, 429]
     blocked = client.post("/api/auth/login", json={"email": "limit@example.com", "password": PASSWORD})
     assert blocked.status_code == 429
     assert int(blocked.headers["retry-after"]) >= 1
+
+
+def test_successful_logins_do_not_count(client, monkeypatch):
+    set_env(monkeypatch, "AUTH_LOGIN_FAILURES_PER_EMAIL_PER_MINUTE", 2)
+    monkeypatch.setenv("AUTH_LOGIN_RATE_LIMIT_PER_MINUTE", "2")
+    from tests.conftest import reset_state
+
+    reset_state()
+    register(client, email="ok@example.com")
+    assert [_login(client, "ok@example.com", PASSWORD) for _ in range(5)] == [200] * 5
+
+
+def test_others_cannot_lock_an_account_out(client, monkeypatch):
+    """Trước đây 10 lần đăng nhập sai từ bất kỳ đâu khóa luôn chủ tài khoản."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    set_env(monkeypatch, "AUTH_LOGIN_FAILURES_PER_EMAIL_PER_MINUTE", 3)
+    register(client, email="victim@example.com")
+    with TestClient(app, client=("203.0.113.9", 4000)) as attacker:
+        codes = [_login(attacker, "victim@example.com", WRONG_PASSWORD) for _ in range(6)]
+    assert codes[-1] == 429
+    assert _login(client, "victim@example.com", PASSWORD) == 200
+
+
+def test_wrong_passwords_are_limited_per_ip_across_emails(client, monkeypatch):
+    set_env(monkeypatch, "AUTH_LOGIN_RATE_LIMIT_PER_MINUTE", 3)
+    codes = [_login(client, f"guess{i}@example.com", WRONG_PASSWORD) for i in range(4)]
+    assert codes == [401, 401, 401, 429]
+
+
+def test_logout_all_revokes_existing_tokens(client):
+    created = register(client, email="many@example.com")
+    first = {"Authorization": f"Bearer {created['access_token']}"}
+    login = client.post("/api/auth/login", json={"email": "many@example.com", "password": PASSWORD}).json()
+    second = {"Authorization": f"Bearer {login['access_token']}"}
+    assert client.post("/api/auth/logout-all", headers=first).status_code == 204
+    for headers in (first, second):
+        response = client.get("/api/auth/me", headers=headers)
+        assert response.status_code == 401
+        assert "đăng xuất" in response.json()["detail"]
+    fresh = client.post("/api/auth/login", json={"email": "many@example.com", "password": PASSWORD}).json()
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {fresh['access_token']}"}).status_code == 200
+
+
+def test_token_without_version_from_older_release_still_works(client):
+    user = register(client)["user"]
+    old = _forge({"sub": user["id"], "exp": int(time.time()) + 60}, TEST_SECRET.encode())
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {old}"}).status_code == 200
+
+
+def test_validation_errors_are_in_vietnamese(client):
+    body = client.post(
+        "/api/auth/register", json={"email": "khong-phai-email", "password": "x", "display_name": "A"}
+    ).json()
+    assert body["detail"] == (
+        "Email: Email không hợp lệ; Mật khẩu: Cần ít nhất 8 ký tự; Tên hiển thị: Cần ít nhất 2 ký tự"
+    )
+    assert [e["field"] for e in body["errors"]] == ["email", "password", "display_name"]
 
 
 def test_register_is_rate_limited_per_ip(client, monkeypatch):

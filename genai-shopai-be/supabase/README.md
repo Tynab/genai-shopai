@@ -7,7 +7,7 @@ Backend tự dùng PostgreSQL khi có `DB_HOST`, `DB_USER`, `DB_DATABASE`; để
 Chạy lần lượt trong Supabase SQL Editor hoặc bất kỳ client PostgreSQL nào:
 
 1. `schema.sql`: bảng, chỉ mục, sequence mã đơn, bật Row Level Security.
-2. `seed.sql`: sản phẩm, FAQ và 3 đơn mẫu (`OD1001`-`OD1003`). Chạy lại nhiều lần được vì dùng `on conflict`, nhưng sẽ đặt lại tồn kho các sản phẩm mẫu.
+2. `seed.sql`: sản phẩm, FAQ và 3 đơn mẫu (`OD1001`-`OD1003`). Chạy lại nhiều lần được: chỉ cập nhật tên, giá, mô tả; tồn kho và số đã bán giữ nguyên.
 
 Docker Compose ở thư mục gốc tự chạy hai file này ở lần khởi động đầu.
 

@@ -293,6 +293,7 @@ ORDERS = [
         "phone": "0901001001",
         "address": "12 Nguyen Trai, Quan 1, TP.HCM",
         "user_id": None,
+        "is_sample": True,
         "status": "Đang giao",
         "total_amount": 788000,
         "items": [
@@ -307,6 +308,7 @@ ORDERS = [
         "phone": "0902002002",
         "address": "88 Cau Giay, Ha Noi",
         "user_id": None,
+        "is_sample": True,
         "status": "Chờ xác nhận",
         "total_amount": 790000,
         "items": [
@@ -320,6 +322,7 @@ ORDERS = [
         "phone": "0903003003",
         "address": "25 Le Loi, Da Nang",
         "user_id": None,
+        "is_sample": True,
         "status": "Đã giao",
         "total_amount": 387000,
         "items": [
@@ -331,8 +334,8 @@ ORDERS = [
 ]
 
 
-# Đơn mẫu không thuộc tài khoản nào (user_id None): ai đăng nhập cũng tra được trạng thái để thử bot,
-# nhưng không xem được tên, số điện thoại, địa chỉ.
+# Đơn mẫu (is_sample): ai đăng nhập cũng tra được trạng thái để thử bot, nhưng không xem được tên,
+# số điện thoại, địa chỉ. Đơn không thuộc tài khoản nào mà không phải đơn mẫu thì không ai xem được.
 
 # Bản gốc để reset (test) và khóa cho các thao tác ghi khi chạy nhiều request song song.
 _INITIAL_PRODUCTS = copy.deepcopy(PRODUCTS)

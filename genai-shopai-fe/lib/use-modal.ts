@@ -46,9 +46,14 @@ export function useModal(
       }
     }
 
+    // Khóa cuộn trang phía sau khi hộp thoại đang mở (giữ nguyên nếu một hộp thoại khác đã khóa).
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
     document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
       if (previous?.isConnected) previous.focus();
     };
   }, [open, containerRef, initialFocusRef]);
