@@ -1,0 +1,67 @@
+# Chạy cả hệ thống: PostgreSQL + backend + frontend.
+#   cp .env.example .env   # đặt POSTGRES_PASSWORD, AUTH_SECRET_KEY; tùy chọn OPENAI_API_KEY
+#   docker compose up --build
+# Frontend: http://localhost:3000, API: http://localhost:8000/docs
+
+name: genai-shopai
+
+services:
+  db:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: genai_shopai
+      POSTGRES_USER: shopai
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Đặt POSTGRES_PASSWORD trong file .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      # Chỉ chạy lần đầu khi volume còn trống.
+      - ./genai-shopai-be/supabase/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./genai-shopai-be/supabase/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shopai -d genai_shopai"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  backend:
+    build: ./genai-shopai-be
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:?Đặt AUTH_SECRET_KEY (chuỗi ngẫu nhiên dài ít nhất 32 ký tự) trong file .env}
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: shopai
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Đặt POSTGRES_PASSWORD trong file .env}
+      DB_DATABASE: genai_shopai
+      DB_SSLMODE: disable
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5-mini}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
+      # Mặc định cho phép cả localhost và 127.0.0.1 với đúng cổng web đang dùng.
+      FRONTEND_ORIGIN: ${PUBLIC_WEB_URL:-http://localhost:${WEB_PORT:-3000},http://127.0.0.1:${WEB_PORT:-3000}}
+      # Chỉ đặt khi có reverse proxy đứng trước backend: IP của proxy, để giới hạn tốc độ theo IP thật của khách.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${API_PORT:-8000}:8000"
+
+  frontend:
+    build:
+      context: ./genai-shopai-fe
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${PUBLIC_API_URL:-http://localhost:${API_PORT:-8000}}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3000}:3000"
+
+volumes:
+  db-data:
