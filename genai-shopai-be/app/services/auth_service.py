@@ -114,9 +114,9 @@ def _encode_json(data: dict) -> str:
     return _b64encode(json.dumps(data, separators=(",", ":")).encode("utf-8"))
 
 
-def create_access_token(user_id: str) -> str:
+def create_access_token(user_id: str, token_version: int = 0) -> str:
     now = int(time.time())
-    payload = {"sub": user_id, "iat": now, "exp": now + get_settings().auth_token_ttl_seconds}
+    payload = {"sub": user_id, "ver": token_version, "iat": now, "exp": now + get_settings().auth_token_ttl_seconds}
     unsigned = f"{_encode_json(_TOKEN_HEADER)}.{_encode_json(payload)}"
     return f"{unsigned}.{_sign(unsigned)}"
 
@@ -150,7 +150,7 @@ def authenticate_user(email: str, password: str) -> dict | None:
         return None
     if not verify_password(password, user["password_hash"]):
         return None
-    return {key: user[key] for key in ("id", "email", "display_name")}
+    return {key: user[key] for key in ("id", "email", "display_name", "token_version")}
 
 
 def require_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme)) -> dict:
@@ -171,6 +171,12 @@ def require_user(credentials: HTTPAuthorizationCredentials | None = Depends(bear
         )
 
     user = account_service.get_user_by_id(payload["sub"])
+    if user and payload.get("ver", 0) != user["token_version"]:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Phiên đăng nhập đã bị đăng xuất, bạn đăng nhập lại nhé.",
+            headers=unauthorized,
+        )
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Tài khoản không tồn tại.", headers=unauthorized

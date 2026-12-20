@@ -4,7 +4,7 @@ from app.config import get_settings
 from app.rate_limit import RateLimiter
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services import auth_service
-from app.services.chat_service import ConversationNotFoundError, handle_chat
+from app.services.chat_service import ConversationFullError, ConversationNotFoundError, handle_chat
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -18,3 +18,5 @@ def chat(payload: ChatRequest, user: dict = Depends(auth_service.require_user)):
         return handle_chat(payload, user)
     except ConversationNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConversationFullError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc

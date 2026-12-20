@@ -47,15 +47,27 @@ def create_order(
     user: CurrentUser,
     idempotency_key: IdempotencyKey = None,
 ):
-    message = "Bạn đặt hàng hơi nhiều trong thời gian ngắn, thử lại sau nhé."
-    create_limiter.check(f"user:{user['id']}", message)
-    create_limiter.check(f"ip:{client_ip(request)}", message)
     try:
+        # Gửi lại cùng Idempotency-Key (sau lỗi mạng) nhận lại đơn cũ, không tính vào giới hạn số đơn.
+        if idempotency_key:
+            existing = data_service.find_idempotent_order(user["id"], idempotency_key, payload)
+            if existing:
+                response.status_code = status.HTTP_200_OK
+                return existing
+
+        message = "Bạn đặt hàng hơi nhiều trong thời gian ngắn, thử lại sau nhé."
+        keys = (f"user:{user['id']}", f"ip:{client_ip(request)}")
+        for key in keys:
+            create_limiter.ensure_not_limited(key, message)
         order, created = data_service.create_order(payload, user["id"], idempotency_key)
     except data_service.ProductNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (data_service.OutOfStockError, data_service.IdempotencyConflictError) as exc:
+    except data_service.OrderError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if not created:
+    if created:
+        # Chỉ đơn tạo thành công mới tính vào giới hạn; đơn lỗi (hết hàng...) không làm mất lượt.
+        for key in keys:
+            create_limiter.record(key)
+    else:
         response.status_code = status.HTTP_200_OK
     return order

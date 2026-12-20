@@ -241,6 +241,8 @@ insert into public.products (
   array['Đen', 'Cam', 'Xanh'],
   array['loa', 'bluetooth', 'duoi 500k']
 )
+-- Chạy lại seed chỉ cập nhật thông tin hiển thị; tồn kho và số đã bán là số liệu đang chạy nên giữ nguyên
+-- (đặt lại tồn kho trong khi còn đơn giữ hàng sẽ làm kho bị cộng dư khi các đơn đó hết hạn).
 on conflict (id) do update set
   name = excluded.name,
   slug = excluded.slug,
@@ -249,8 +251,6 @@ on conflict (id) do update set
   original_price = excluded.original_price,
   category = excluded.category,
   rating = excluded.rating,
-  sold_count = excluded.sold_count,
-  stock = excluded.stock,
   image_url = excluded.image_url,
   variants = excluded.variants,
   tags = excluded.tags,
@@ -268,11 +268,12 @@ on conflict (id) do update set
   question = excluded.question,
   answer = excluded.answer;
 
-insert into public.orders (id, customer_name, phone, address, status, total_amount) values
-('OD1001', 'Nguyen An', '0901001001', '12 Nguyen Trai, Quan 1, TP.HCM', 'Đang giao', 788000),
-('OD1002', 'Tran Binh', '0902002002', '88 Cau Giay, Ha Noi', 'Chờ xác nhận', 790000),
-('OD1003', 'Le Chi', '0903003003', '25 Le Loi, Da Nang', 'Đã giao', 387000)
+insert into public.orders (id, customer_name, phone, address, status, total_amount, is_sample) values
+('OD1001', 'Nguyen An', '0901001001', '12 Nguyen Trai, Quan 1, TP.HCM', 'Đang giao', 788000, true),
+('OD1002', 'Tran Binh', '0902002002', '88 Cau Giay, Ha Noi', 'Chờ xác nhận', 790000, true),
+('OD1003', 'Le Chi', '0903003003', '25 Le Loi, Da Nang', 'Đã giao', 387000, true)
 on conflict (id) do update set
+  is_sample = true,
   customer_name = excluded.customer_name,
   phone = excluded.phone,
   address = excluded.address,

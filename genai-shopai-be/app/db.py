@@ -6,6 +6,7 @@ import logging
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 import psycopg
 from psycopg.rows import dict_row
@@ -84,3 +85,18 @@ def check_database() -> bool:
     except Exception:  # noqa: BLE001 - health check chỉ cần biết sống hay chết
         logger.exception("Database health check failed")
         return False
+
+
+SCHEMA_FILE = Path(__file__).resolve().parents[1] / "supabase" / "schema.sql"
+
+
+def apply_schema() -> None:
+    """Chạy schema.sql (idempotent) khi khởi động, để nâng cấp database đang có mỗi lần cập nhật backend.
+
+    Khóa advisory để nhiều tiến trình khởi động cùng lúc không chạy chồng lên nhau.
+    """
+    sql = SCHEMA_FILE.read_text(encoding="utf-8")
+    with connect() as conn, conn.transaction():
+        conn.execute("select pg_advisory_xact_lock(hashtextextended('genai-shopai:schema', 0))")
+        conn.execute(sql)
+    logger.info("Applied %s", SCHEMA_FILE.name)

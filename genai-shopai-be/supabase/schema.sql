@@ -76,6 +76,11 @@ create table if not exists public.messages (
 alter table public.orders add column if not exists user_id uuid references public.users(id) on delete set null;
 alter table public.orders add column if not exists idempotency_key text;
 alter table public.orders add column if not exists expires_at timestamptz;
+-- Đơn mẫu (OD1001-OD1003 trong seed.sql): ai đăng nhập cũng tra được trạng thái, không kèm thông tin khách.
+-- Đơn không gắn tài khoản mà không phải đơn mẫu (ví dụ đơn từ bản trước khi có tài khoản) thì không ai xem được.
+alter table public.orders add column if not exists is_sample boolean not null default false;
+-- Tăng số này để thu hồi mọi token đã cấp của tài khoản (đăng xuất trên mọi thiết bị).
+alter table public.users add column if not exists token_version integer not null default 0;
 drop index if exists public.idx_orders_idempotency_key;
 create unique index if not exists idx_orders_user_idempotency_key on public.orders(user_id, idempotency_key);
 create index if not exists idx_orders_user_created on public.orders(user_id, created_at desc);

@@ -33,7 +33,13 @@ ENV_KEYS = (
     "AUTH_TOKEN_TTL_SECONDS",
     "AUTH_LOGIN_RATE_LIMIT_PER_MINUTE",
     "AUTH_REGISTER_RATE_LIMIT_PER_HOUR",
+    "AUTH_LOGIN_FAILURES_PER_EMAIL_PER_MINUTE",
     "LLM_PROVIDER",
+    "LLM_REASONING_EFFORT",
+    "LLM_MAX_CALLS_PER_USER_PER_MINUTE",
+    "DB_AUTO_MIGRATE",
+    "ORDER_MAX_PENDING_PER_USER",
+    "MAX_MESSAGES_PER_CONVERSATION",
     "OPENAI_API_KEY",
     "OPENAI_MODEL",
     "GROQ_API_KEY",
@@ -56,6 +62,8 @@ ENV_KEYS = (
 )
 RATE_LIMIT_KEYS = (
     "AUTH_LOGIN_RATE_LIMIT_PER_MINUTE",
+    "AUTH_LOGIN_FAILURES_PER_EMAIL_PER_MINUTE",
+    "ORDER_MAX_PENDING_PER_USER",
     "AUTH_REGISTER_RATE_LIMIT_PER_HOUR",
     "CHAT_RATE_LIMIT_PER_MINUTE",
     "ORDER_RATE_LIMIT_PER_HOUR",
@@ -104,6 +112,7 @@ def reset_state() -> None:
         (chat_router.limiter, settings.chat_rate_limit_per_minute),
         (orders_router.create_limiter, settings.order_rate_limit_per_hour),
         (auth_router.login_limiter, settings.auth_login_rate_limit_per_minute),
+        (auth_router.login_email_limiter, settings.auth_login_failures_per_email_per_minute),
         (auth_router.register_limiter, settings.auth_register_rate_limit_per_hour),
     ):
         limiter.reset()
@@ -188,7 +197,7 @@ def order_payload(**overrides) -> dict:
     return payload
 
 
-def run_sql(sql: str, params: tuple = ()) -> list[tuple]:
+def run_sql(sql: str, params: tuple | None = None) -> list[tuple]:
     """Chạy SQL trực tiếp trên database test (chỉ dùng trong test chế độ postgres)."""
     with psycopg.connect(_conninfo(_pg_params()), autocommit=True) as conn:
         cursor = conn.execute(sql, params)
